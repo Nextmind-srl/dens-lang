@@ -1,0 +1,178 @@
+M main
+// AWS Signature Version 4 verification (Authorization header + Presigned URLs) and aws-chunked body decoding.
+
+F hmacSha256(key:[]byte,data:s)->[]byte{
+mac := hmac.New(sha256.New, key)
+_, _ = mac.Write([]byte(data))
+R mac.Sum(nil)
+}
+
+F awsUriEncode(s:s)->s{
+var b strings.Builder
+for i := 0; i < len(s); i++ {
+c := s[i]
+unres := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~'
+if unres {
+b.WriteByte(c)
+} else {
+fmt.Fprintf(&b, "%%%02X", c)
+}
+}
+R b.String()
+}
+
+F canonicalQuery(rawQuery:s,skipSig:b)->s{
+R rawQuery == "" => ""
+type kv struct{ k, v string }
+var pairs []kv
+for _, part := range strings.Split(rawQuery, "&") {
+if part == "" { continue }
+eq := strings.IndexByte(part, '=')
+rk, rv := part, ""
+if eq >= 0 {
+rk, rv = part[:eq], part[eq+1:]
+}
+dk, _ := url.QueryUnescape(rk)
+dv, _ := url.QueryUnescape(rv)
+if skipSig && dk == "X-Amz-Signature" { continue }
+pairs = append(pairs, kv{awsUriEncode(dk), awsUriEncode(dv)})
+}
+sort.Slice(pairs, func(i, j int) bool {
+if pairs[i].k != pairs[j].k { return pairs[i].k < pairs[j].k }
+return pairs[i].v < pairs[j].v
+})
+out := make([]string, len(pairs))
+for i, p := range pairs {
+out[i] = p.k + "=" + p.v
+}
+R strings.Join(out, "&")
+}
+
+F lowerHeaders(ctx:ReqCtx)->{s:s}{
+out := map[string]string{}
+for k, v := range ctx.Headers {
+out[strings.ToLower(k)] = strings.TrimSpace(v)
+}
+R out
+}
+
+// Verify AWS SigV4 (header or presigned query). Returns the authenticated Cred or 403 XML error.
+F authS3(ctx:ReqCtx)->?Cred{
+hdrs := lowerHeaders(ctx)
+auth := hdrs["authorization"]
+if strings.HasPrefix(auth, "AWS4-HMAC-SHA256 ") {
+return verifySigV4Header(ctx, hdrs, strings.TrimPrefix(auth, "AWS4-HMAC-SHA256 "))
+}
+if ctx.Query["X-Amz-Algorithm"] == "AWS4-HMAC-SHA256" {
+return verifySigV4Query(ctx, hdrs)
+}
+FAIL true 403 "AccessDenied|Missing or unsupported AWS Signature V4"
+R Cred{}
+}
+
+F verifySigV4Header(ctx:ReqCtx,hdrs:{s:s},rest:s)->?Cred{
+var credStr, signedStr, sigHex string
+for _, part := range strings.Split(rest, ",") {
+p := strings.TrimSpace(part)
+if strings.HasPrefix(p, "Credential=") { credStr = strings.TrimPrefix(p, "Credential=") }
+if strings.HasPrefix(p, "SignedHeaders=") { signedStr = strings.TrimPrefix(p, "SignedHeaders=") }
+if strings.HasPrefix(p, "Signature=") { sigHex = strings.TrimPrefix(p, "Signature=") }
+}
+cParts := strings.Split(credStr, "/")
+FAIL len(cParts) != 5 || cParts[4] != "aws4_request" 403 "AuthorizationHeaderMalformed|Invalid Credential scope"
+ak, dateStamp, region, service := cParts[0], cParts[1], cParts[2], cParts[3]
+cred, err := findCred(ak)
+FAIL err != nil 403 "InvalidAccessKeyId|The AWS Access Key Id you provided does not exist in our records."
+amzDate := hdrs["x-amz-date"]
+FAIL amzDate == "" 403 "AccessDenied|Missing X-Amz-Date header"
+payloadHash := hdrs["x-amz-content-sha256"]
+if payloadHash == "" {
+payloadHash = sha256Hex([]byte(ctx.Body))
+}
+expected := computeSigV4(ctx.Method, ctx.Path, canonicalQuery(ctx.RawQuery, false), hdrs, signedStr, payloadHash, amzDate, dateStamp, region, service, cred.SecretKey)
+FAIL !hmac.Equal([]byte(expected), []byte(sigHex)) 403 "SignatureDoesNotMatch|The request signature we calculated does not match the signature you provided."
+R cred
+}
+
+F verifySigV4Query(ctx:ReqCtx,hdrs:{s:s})->?Cred{
+credStr := ctx.Query["X-Amz-Credential"]
+signedStr := ctx.Query["X-Amz-SignedHeaders"]
+sigHex := ctx.Query["X-Amz-Signature"]
+amzDate := ctx.Query["X-Amz-Date"]
+cParts := strings.Split(credStr, "/")
+FAIL len(cParts) != 5 || cParts[4] != "aws4_request" 403 "AuthorizationQueryParametersError|Invalid X-Amz-Credential"
+ak, dateStamp, region, service := cParts[0], cParts[1], cParts[2], cParts[3]
+cred, err := findCred(ak)
+FAIL err != nil 403 "InvalidAccessKeyId|The AWS Access Key Id you provided does not exist in our records."
+expected := computeSigV4(ctx.Method, ctx.Path, canonicalQuery(ctx.RawQuery, true), hdrs, signedStr, "UNSIGNED-PAYLOAD", amzDate, dateStamp, region, service, cred.SecretKey)
+FAIL !hmac.Equal([]byte(expected), []byte(sigHex)) 403 "SignatureDoesNotMatch|The request signature we calculated does not match the signature you provided."
+R cred
+}
+
+F computeSigV4(method:s,path:s,canonQuery:s,hdrs:{s:s},signedStr:s,payloadHash:s,amzDate:s,dateStamp:s,region:s,service:s,secret:s)->s{
+canonPath := ? path == "" => "/" | _ => path
+var ch strings.Builder
+for _, h := range strings.Split(signedStr, ";") {
+lh := strings.ToLower(strings.TrimSpace(h))
+ch.WriteString(lh)
+ch.WriteByte(':')
+ch.WriteString(hdrs[lh])
+ch.WriteByte('\n')
+}
+canonReq := method + "\n" + canonPath + "\n" + canonQuery + "\n" + ch.String() + "\n" + signedStr + "\n" + payloadHash
+scope := dateStamp + "/" + region + "/" + service + "/aws4_request"
+strToSign := "AWS4-HMAC-SHA256\n" + amzDate + "\n" + scope + "\n" + sha256Hex([]byte(canonReq))
+kDate := hmacSha256([]byte("AWS4"+secret), dateStamp)
+kRegion := hmacSha256(kDate, region)
+kService := hmacSha256(kRegion, service)
+kSigning := hmacSha256(kService, "aws4_request")
+R hex.EncodeToString(hmacSha256(kSigning, strToSign))
+}
+
+// Unwraps AWS chunked transfer payloads (STREAMING-AWS4-HMAC-SHA256-PAYLOAD / STREAMING-UNSIGNED-PAYLOAD-TRAILER).
+F rawPayload(ctx:ReqCtx)->[]byte{
+hdrs := lowerHeaders(ctx)
+shaHdr := hdrs["x-amz-content-sha256"]
+enc := strings.ToLower(hdrs["content-encoding"])
+raw := []byte(ctx.Body)
+if len(raw) == 0 && ctx.BodyReader != nil {
+raw, _ = io.ReadAll(ctx.BodyReader)
+}
+if !strings.HasPrefix(shaHdr, "STREAMING-") && !strings.Contains(enc, "aws-chunked") {
+R raw
+}
+R unwrapAwsChunked(raw)
+}
+
+F unwrapAwsChunked(raw:[]byte)->[]byte{
+var out bytes.Buffer
+pos := 0
+for pos < len(raw) {
+nl := bytes.Index(raw[pos:], []byte("\r\n"))
+if nl < 0 { break }
+line := string(raw[pos : pos+nl])
+pos += nl + 2
+if semi := strings.IndexByte(line, ';'); semi >= 0 {
+line = line[:semi]
+}
+sz, err := strconv.ParseInt(strings.TrimSpace(line), 16, 64)
+if err != nil || sz == 0 { break }
+end := pos + int(sz)
+if end > len(raw) { end = len(raw) }
+out.Write(raw[pos:end])
+pos = end + 2
+}
+R out.Bytes()
+}
+
+// Returns a streaming io.Reader for PUT/UploadPart bodies (unwraps aws-chunked when present).
+F payloadReader(ctx:ReqCtx)->io.Reader{
+hdrs := lowerHeaders(ctx)
+shaHdr := hdrs["x-amz-content-sha256"]
+enc := strings.ToLower(hdrs["content-encoding"])
+if strings.HasPrefix(shaHdr, "STREAMING-") || strings.Contains(enc, "aws-chunked") {
+raw, _ := io.ReadAll(ctx.BodyReader)
+R bytes.NewReader(unwrapAwsChunked(raw))
+}
+R ctx.BodyReader
+}

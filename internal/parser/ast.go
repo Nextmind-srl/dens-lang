@@ -137,6 +137,7 @@ type HTTPDecl struct {
 	AuditAction string   `json:"audit_action,omitempty"`
 	Status      int      `json:"status,omitempty"` // [status=201]: success status code (204 = no body)
 	Lock        bool     `json:"lock,omitempty"`   // [lock]: serialize access to module VARs (GET=read lock, others=write lock)
+	Stream      bool     `json:"stream,omitempty"` // [stream]: leave request body unread in ctx.BodyReader (io.Reader) instead of buffering ctx.Body
 	Line        int      `json:"line"`
 	SourceFile  string   `json:"source_file,omitempty"`
 	RawLine     string   `json:"raw_line"`

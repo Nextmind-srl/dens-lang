@@ -1,12 +1,12 @@
 # MODULE: HTTP (web APIs)
 
 ```text
-HTTP GET|POST|PUT|PATCH|DELETE|OPTIONS /api/items/:id handlerFn [auth=*|Admin,Editor] [status=201] [lock] [audit=ACTION] [as text/csv]
-HTTP * [lock]          // options applied to every route of the module
+HTTP GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD /api/items/:id handlerFn [auth=*|Admin,Editor] [status=201] [lock] [stream] [audit=ACTION] [as text/csv]
+HTTP * [lock]          // options applied to every route of the module (use /:key... for multi-segment wildcard paths)
 ```
 Generates `RegisterRoutes(mux *http.ServeMux)`. A server: `M main` + `F main(){ mux := http.NewServeMux()` / `RegisterRoutes(mux)` / `log.Fatal(http.ListenAndServe(":"+port, mux)) }`.
 - Handler: `F h(ctx:ReqCtx)->?any` (also `()`, `(body:T)`, `(ctx:ReqCtx, body:T)`; return `R` or `?R`). The result is written as JSON.
-- `ReqCtx`: `UserId`, `Role`, `TenantId`, `Body` are strings; `Params`, `Query`, `Headers` are `map[string]string` (`ctx.Params["id"]`, `ctx.Query["limit"]`). `ctx.Headers["Host"]` is the request host (`localhost:8080`), for building absolute URLs. `ctx.QueryAll` is `map[string][]string` with every value of a repeated parameter (`?tags=a&tags=b`). `ctx.Out` is a `map[string]string` of response headers: `ctx.Out["Allow"] = "GET, HEAD"` is sent with the success AND the error response (`FAIL ... 405 "..."`).
+- `ReqCtx`: `UserId`, `Role`, `TenantId`, `Method`, `Path` (raw escaped path), `RawQuery`, `Body` are strings; `BodyReader` is `io.Reader` (with `[stream]`, `ctx.Body` is not buffered in RAM and `ctx.BodyReader` is the unread `r.Body`); `Params`, `Query`, `Headers` are `map[string]string` (`ctx.Params["id"]`, `ctx.Query["limit"]`). `ctx.Headers["Host"]` is the request host (`localhost:8080`), for building absolute URLs. `ctx.QueryAll` is `map[string][]string` with every value of a repeated parameter (`?tags=a&tags=b`). `ctx.Out` is a `map[string]string` of response headers: `ctx.Out["Allow"] = "GET, HEAD"` is sent with the success AND the error response (`FAIL ... 405 "..."`); lowercase `x-*` keys preserve exact casing; `ctx.Out[":status"] = "206"` overrides the success status code. With `[as application/xml]` (or any raw content type), returning `io.ReadCloser`/`io.Reader` streams directly via `io.Copy` (and closes `ReadCloser`), `[]byte` writes raw bytes, `nil` writes no body, and a `string` from `HTTPErrorBody` is written raw instead of JSON-encoded.
 - `[auth=*]`: needs `Authorization: Bearer <t>` or `Token <t>` (any valid token, any role), else 401; `[auth=Admin,Editor]` checks the role (403). Without `[auth]` a valid token still fills `ctx.UserId` (optional auth).
   `AUTH.sign(uid, role, tenant, "")` makes a token (`uid` is a STRING); `AUTH.setSecret(s)`; optional hook `AuthCheck = fn` (`fn(ctx:ReqCtx)->?`).
 - `[status=201]` success code; `[status=204]` sends no body. `[lock]` = one RW lock for all routes (GET read, others write): use it with module `VAR` state.

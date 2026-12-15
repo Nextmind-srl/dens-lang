@@ -1,0 +1,418 @@
+M main
+// Object CRUD, CopyObject, Range, ETag conditionals, and FSM-driven transactional Multipart Uploads.
+
+HTTP PUT /:bucket/:key... putKey [as application/xml] [stream]
+HTTP GET /:bucket/:key... getKey [as application/xml]
+HTTP HEAD /:bucket/:key... headKey [as application/xml]
+HTTP DELETE /:bucket/:key... deleteKey [as application/xml]
+HTTP POST /:bucket/:key... postKey [as application/xml]
+
+F putKey(ctx:ReqCtx)->?any{
+key := ctx.Params["key"]
+if key == "" { return createBucket(ctx) }
+cred := authS3(ctx)!
+bucket := ctx.Params["bucket"]
+bk, err := findBucket(bucket)
+FAIL err != nil 404 "NoSuchBucket|The specified bucket does not exist"
+FAIL bk.Owner != cred.UserId 403 "AccessDenied|Access Denied"
+if ctx.Query["uploadId"] != "" && ctx.Query["partNumber"] != "" {
+return uploadPart(ctx, bucket, key)
+}
+hdrs := lowerHeaders(ctx)
+if hdrs["x-amz-copy-source"] != "" {
+return copyObject(ctx, cred, hdrs, bucket, key)
+}
+rel := blobFile(bucket + "/" + key + "/" + nowISO() + "/" + cred.UserId)
+st := streamToBlob(rel, payloadReader(ctx))!
+if md5Hdr := hdrs["content-md5"]; md5Hdr != "" && st.Md5B64 != md5Hdr {
+removeBlob(rel)
+FAIL true 400 "BadDigest|The Content-MD5 you specified did not match what we received."
+}
+etag := "\"" + st.Md5Hex + "\""
+ct := hdrs["content-type"]
+ct = ? ct == "" => "application/octet-stream"
+meta := extractUserMeta(ctx)
+existing, exErr := findObj(bucket, key)
+if inm := hdrs["if-none-match"]; inm != "" {
+if exErr == nil && (inm == "*" || strings.Trim(inm, "\"") == strings.Trim(existing.Etag, "\"")) {
+removeBlob(rel)
+FAIL true 412 "PreconditionFailed|At least one of the pre-conditions you specified did not hold"
+}
+}
+if im := hdrs["if-match"]; im != "" {
+if exErr != nil {
+removeBlob(rel)
+FAIL true 404 "NoSuchKey|The specified key does not exist."
+}
+if im != "*" && strings.Trim(im, "\"") != strings.Trim(existing.Etag, "\"") {
+removeBlob(rel)
+FAIL true 412 "PreconditionFailed|At least one of the pre-conditions you specified did not hold"
+}
+}
+oldDisk := ""
+rec := ObjMeta{Bucket: bucket, Key: key, Size: st.Size, Etag: etag, ContentType: ct, MetaJson: meta, DiskPath: rel, LastModified: nowISO()}
+if exErr == nil {
+rec.Id = existing.Id
+oldDisk = existing.DiskPath
+}
+_ = SaveObjMeta(rec)!
+if oldDisk != "" && oldDisk != rel { removeBlob(oldDisk) }
+ctx.Out["ETag"] = etag
+R ""
+}
+
+F copyObject(ctx:ReqCtx,cred:Cred,hdrs:{s:s},dstBucket:s,dstKey:s)->?any{
+rawSrc := strings.TrimPrefix(hdrs["x-amz-copy-source"], "/")
+srcDec, err := url.PathUnescape(rawSrc)
+FAIL err != nil 400 "InvalidArgument|Invalid x-amz-copy-source"
+slash := strings.IndexByte(srcDec, '/')
+FAIL slash <= 0 || slash == len(srcDec)-1 400 "InvalidArgument|Invalid x-amz-copy-source"
+srcBucket, srcKey := srcDec[:slash], srcDec[slash+1:]
+srcBk, bErr := findBucket(srcBucket)
+FAIL bErr != nil 404 "NoSuchBucket|The specified source bucket does not exist"
+FAIL srcBk.Owner != cred.UserId 403 "AccessDenied|Access Denied"
+srcObj, oErr := findObj(srcBucket, srcKey)
+FAIL oErr != nil 404 "NoSuchKey|The specified source key does not exist"
+dir := strings.ToUpper(hdrs["x-amz-metadata-directive"])
+FAIL srcBucket == dstBucket && srcKey == dstKey && dir != "REPLACE" 400 "InvalidRequest|This copy request is illegal because it is trying to copy an object to itself without changing the object's metadata"
+data := readBlob(srcObj.DiskPath)!
+rel := blobFile(dstBucket + "/" + dstKey + "/" + nowISO() + "/copy")
+writeBlob(rel, data)!
+ct, meta := srcObj.ContentType, srcObj.MetaJson
+if strings.ToUpper(hdrs["x-amz-metadata-directive"]) == "REPLACE" {
+if hdrs["content-type"] != "" { ct = hdrs["content-type"] }
+meta = extractUserMeta(ctx)
+}
+existing, exErr := findObj(dstBucket, dstKey)
+oldDisk := ""
+ts := nowISO()
+rec := ObjMeta{Bucket: dstBucket, Key: dstKey, Size: srcObj.Size, Etag: srcObj.Etag, ContentType: ct, MetaJson: meta, DiskPath: rel, LastModified: ts}
+if exErr == nil {
+rec.Id = existing.Id
+oldDisk = existing.DiskPath
+}
+_ = SaveObjMeta(rec)!
+if oldDisk != "" && oldDisk != rel { removeBlob(oldDisk) }
+R "<?xml version=\"1.0\" encoding=\"UTF-8\"?><CopyObjectResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><LastModified>" + xmlEsc(ts) + "</LastModified><ETag>" + xmlEsc(srcObj.Etag) + "</ETag></CopyObjectResult>"
+}
+
+F checkConditionals(ctx:ReqCtx,hdrs:{s:s},etag:s,lastModISO:s)->?b{
+lm := parseISO(lastModISO)
+if im := hdrs["if-match"]; im != "" {
+clean := strings.Trim(im, "\"")
+cur := strings.Trim(etag, "\"")
+FAIL clean != "*" && clean != cur 412 "PreconditionFailed|At least one of the pre-conditions you specified did not hold"
+}
+if ius := hdrs["if-unmodified-since"]; ius != "" && hdrs["if-match"] == "" {
+if t, ok := parseHTTPDate(ius); ok {
+FAIL lm.After(t) 412 "PreconditionFailed|At least one of the pre-conditions you specified did not hold"
+}
+}
+if inm := hdrs["if-none-match"]; inm != "" {
+clean := strings.Trim(inm, "\"")
+cur := strings.Trim(etag, "\"")
+if clean == "*" || clean == cur {
+ctx.Out["ETag"] = etag
+ctx.Out[":status"] = "304"
+R true
+}
+} else if ims := hdrs["if-modified-since"]; ims != "" {
+if t, ok := parseHTTPDate(ims); ok && !lm.After(t) {
+ctx.Out["ETag"] = etag
+ctx.Out[":status"] = "304"
+R true
+}
+}
+R false
+}
+
+T ByteRange(start:i64,end:i64)
+
+F parseRange(rng:s,total:i64)->?ByteRange{
+FAIL !strings.HasPrefix(rng, "bytes=") 416 "InvalidRange|The requested range is not satisfiable"
+spec := strings.TrimPrefix(rng, "bytes=")
+dash := strings.IndexByte(spec, '-')
+FAIL dash < 0 || total == 0 416 "InvalidRange|The requested range is not satisfiable"
+left, right := spec[:dash], spec[dash+1:]
+if left == "" {
+n, err := strconv.ParseInt(right, 10, 64)
+FAIL err != nil || n <= 0 416 "InvalidRange|The requested range is not satisfiable"
+st := total - n
+if st < 0 { st = 0 }
+R ByteRange{Start: st, End: total - 1}
+}
+s0, err := strconv.ParseInt(left, 10, 64)
+FAIL err != nil || s0 < 0 || s0 >= total 416 "InvalidRange|The requested range is not satisfiable"
+if right == "" {
+R ByteRange{Start: s0, End: total - 1}
+}
+e0, err2 := strconv.ParseInt(right, 10, 64)
+FAIL err2 != nil || e0 < s0 416 "InvalidRange|The requested range is not satisfiable"
+if e0 >= total { e0 = total - 1 }
+R ByteRange{Start: s0, End: e0}
+}
+
+F getKey(ctx:ReqCtx)->?any{
+key := ctx.Params["key"]
+if key == "" { return getBucket(ctx) }
+_ = authS3(ctx)!
+bucket := ctx.Params["bucket"]
+_, err := findBucket(bucket)
+FAIL err != nil 404 "NoSuchBucket|The specified bucket does not exist"
+if ctx.Query["uploadId"] != "" {
+return listPartsXML(bucket, key, ctx.Query["uploadId"])
+}
+obj, oErr := findObj(bucket, key)
+FAIL oErr != nil 404 "NoSuchKey|The specified key does not exist."
+hdrs := lowerHeaders(ctx)
+notMod := checkConditionals(ctx, hdrs, obj.Etag, obj.LastModified)!
+R notMod => nil
+f := openBlob(obj.DiskPath)!
+ctx.Out["ETag"] = obj.Etag
+ctx.Out["Content-Type"] = obj.ContentType
+ctx.Out["Accept-Ranges"] = "bytes"
+ctx.Out["Last-Modified"] = isoToHTTP(obj.LastModified)
+applyUserMeta(ctx, obj.MetaJson)
+if rng := hdrs["range"]; rng != "" {
+br, rErr := parseRange(rng, obj.Size)
+if rErr != nil {
+_ = f.Close()
+return nil, rErr
+}
+_, _ = f.Seek(br.Start, io.SeekStart)
+n := br.End - br.Start + 1
+slice := make([]byte, n)
+_, _ = io.ReadFull(f, slice)
+_ = f.Close()
+ctx.Out["Content-Range"] = fmt.Sprintf("bytes %d-%d/%d", br.Start, br.End, obj.Size)
+ctx.Out["Content-Length"] = strconv.FormatInt(n, 10)
+ctx.Out[":status"] = "206"
+R slice
+}
+ctx.Out["Content-Length"] = strconv.FormatInt(obj.Size, 10)
+R f
+}
+
+F headKey(ctx:ReqCtx)->?any{
+key := ctx.Params["key"]
+if key == "" { return headBucket(ctx) }
+_ = authS3(ctx)!
+bucket := ctx.Params["bucket"]
+_, err := findBucket(bucket)
+FAIL err != nil 404 "NoSuchBucket|The specified bucket does not exist"
+obj, oErr := findObj(bucket, key)
+FAIL oErr != nil 404 "NoSuchKey|The specified key does not exist."
+hdrs := lowerHeaders(ctx)
+notMod := checkConditionals(ctx, hdrs, obj.Etag, obj.LastModified)!
+R notMod => nil
+ctx.Out["ETag"] = obj.Etag
+ctx.Out["Content-Type"] = obj.ContentType
+ctx.Out["Content-Length"] = strconv.FormatInt(obj.Size, 10)
+ctx.Out["Accept-Ranges"] = "bytes"
+ctx.Out["Last-Modified"] = isoToHTTP(obj.LastModified)
+applyUserMeta(ctx, obj.MetaJson)
+R nil
+}
+
+F deleteKey(ctx:ReqCtx)->?any{
+key := ctx.Params["key"]
+if key == "" { return deleteBucket(ctx) }
+cred := authS3(ctx)!
+bucket := ctx.Params["bucket"]
+bk, err := findBucket(bucket)
+FAIL err != nil 404 "NoSuchBucket|The specified bucket does not exist"
+FAIL bk.Owner != cred.UserId 403 "AccessDenied|Access Denied"
+if uid := ctx.Query["uploadId"]; uid != "" {
+return abortMultipart(bucket, key, uid, ctx)
+}
+hdrs := lowerHeaders(ctx)
+im := hdrs["if-match"]
+imTime := hdrs["x-amz-if-match-last-modified-time"]
+imSize := hdrs["x-amz-if-match-size"]
+obj, oErr := findObj(bucket, key)
+if oErr != nil {
+ctx.Out[":status"] = "204"
+R nil
+}
+if im != "" && im != "*" {
+FAIL strings.Trim(im, "\"") != strings.Trim(obj.Etag, "\"") 412 "PreconditionFailed|At least one of the pre-conditions you specified did not hold"
+}
+if imTime != "" {
+if wantT, ok := parseHTTPDate(imTime); ok {
+FAIL !parseISO(obj.LastModified).Equal(wantT) 412 "PreconditionFailed|At least one of the pre-conditions you specified did not hold"
+}
+}
+if imSize != "" {
+wantSz, sErr := strconv.ParseInt(imSize, 10, 64)
+FAIL sErr != nil || wantSz != obj.Size 412 "PreconditionFailed|At least one of the pre-conditions you specified did not hold"
+}
+DeleteObjMeta(obj.Id)!
+removeBlob(obj.DiskPath)
+ctx.Out[":status"] = "204"
+R nil
+}
+
+F postKey(ctx:ReqCtx)->?any{
+key := ctx.Params["key"]
+if key == "" { return postBucket(ctx) }
+cred := authS3(ctx)!
+bucket := ctx.Params["bucket"]
+_, err := findBucket(bucket)
+FAIL err != nil 404 "NoSuchBucket|The specified bucket does not exist"
+if _, hasUp := ctx.QueryAll["uploads"]; hasUp {
+return initiateMultipart(ctx, cred, bucket, key)
+}
+if uid := ctx.Query["uploadId"]; uid != "" {
+return completeMultipart(ctx, bucket, key, uid)
+}
+FAIL true 400 "InvalidRequest|Unsupported POST operation on object"
+R ""
+}
+
+F initiateMultipart(ctx:ReqCtx,cred:Cred,bucket:s,key:s)->?any{
+hdrs := lowerHeaders(ctx)
+ct := hdrs["content-type"]
+ct = ? ct == "" => "application/octet-stream"
+uid := sha256Hex([]byte(bucket + "/" + key + "/" + strconv.FormatInt(time.Now().UnixNano(), 10)))[0:24]
+mp := Multipart{UploadId: uid, Bucket: bucket, Key: key, Owner: cred.UserId, ContentType: ct, MetaJson: extractUserMeta(ctx), State: Initiated, CreatedAt: nowISO()}
+_ = SaveMultipart(mp)!
+R "<?xml version=\"1.0\" encoding=\"UTF-8\"?><InitiateMultipartUploadResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Bucket>" + xmlEsc(bucket) + "</Bucket><Key>" + xmlEsc(key) + "</Key><UploadId>" + xmlEsc(uid) + "</UploadId></InitiateMultipartUploadResult>"
+}
+
+F uploadPart(ctx:ReqCtx,bucket:s,key:s)->?any{
+uid := ctx.Query["uploadId"]
+pn, err := strconv.Atoi(ctx.Query["partNumber"])
+FAIL err != nil || pn < 1 || pn > 10000 400 "InvalidArgument|Part number must be an integer between 1 and 10000"
+mp, mpErr := findUpload(uid)
+FAIL mpErr != nil || mp.Bucket != bucket || mp.Key != key || mp.State != Initiated 404 "NoSuchUpload|The specified multipart upload does not exist."
+rel := blobFile("part/" + uid + "/" + strconv.Itoa(pn) + "/" + strconv.FormatInt(time.Now().UnixNano(), 10))
+st := streamToBlob(rel, payloadReader(ctx))!
+etag := "\"" + st.Md5Hex + "\""
+parts := listPartsFor(uid)!
+existingId := 0
+oldDisk := ""
+for _, p := range parts {
+if p.PartNumber == pn {
+existingId = p.Id
+oldDisk = p.DiskPath
+}
+}
+rec := Part{Id: existingId, UploadId: uid, PartNumber: pn, Size: st.Size, Etag: etag, DiskPath: rel, LastModified: nowISO()}
+_ = SavePart(rec)!
+if oldDisk != "" && oldDisk != rel { removeBlob(oldDisk) }
+ctx.Out["ETag"] = etag
+R ""
+}
+
+F listPartsXML(bucket:s,key:s,uid:s)->?any{
+mp, err := findUpload(uid)
+FAIL err != nil || mp.Bucket != bucket || mp.Key != key || mp.State != Initiated 404 "NoSuchUpload|The specified multipart upload does not exist."
+parts := listPartsFor(uid)!
+var b strings.Builder
+b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListPartsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">")
+b.WriteString("<Bucket>" + xmlEsc(bucket) + "</Bucket><Key>" + xmlEsc(key) + "</Key><UploadId>" + xmlEsc(uid) + "</UploadId><StorageClass>STANDARD</StorageClass><IsTruncated>false</IsTruncated>")
+for _, p := range parts {
+b.WriteString("<Part><PartNumber>" + strconv.Itoa(p.PartNumber) + "</PartNumber><LastModified>" + xmlEsc(p.LastModified) + "</LastModified><ETag>" + xmlEsc(p.Etag) + "</ETag><Size>" + strconv.FormatInt(p.Size, 10) + "</Size></Part>")
+}
+b.WriteString("</ListPartsResult>")
+R b.String()
+}
+
+F completeMultipart(ctx:ReqCtx,bucket:s,key:s,uid:s)->?any{
+mp, err := findUpload(uid)
+FAIL err != nil || mp.Bucket != bucket || mp.Key != key || mp.State == Aborted 404 "NoSuchUpload|The specified multipart upload does not exist."
+if mp.State == Completed {
+doneObj, dErr := findObj(bucket, key)
+FAIL dErr != nil 404 "NoSuchUpload|The specified multipart upload does not exist."
+R "<?xml version=\"1.0\" encoding=\"UTF-8\"?><CompleteMultipartUploadResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Location>/" + xmlEsc(bucket) + "/" + xmlEsc(key) + "</Location><Bucket>" + xmlEsc(bucket) + "</Bucket><Key>" + xmlEsc(key) + "</Key><ETag>" + xmlEsc(doneObj.Etag) + "</ETag></CompleteMultipartUploadResult>"
+}
+FAIL mp.State.CanTransition(Completed) != nil 409 "InvalidRequest|Upload is not in Initiated state"
+type cPart struct {
+PartNumber int    `xml:"PartNumber"`
+ETag       string `xml:"ETag"`
+}
+type cReq struct {
+Parts []cPart `xml:"Part"`
+}
+var req cReq
+FAIL xml.Unmarshal(rawPayload(ctx), &req) != nil || len(req.Parts) == 0 400 "MalformedXML|The XML you provided was not well-formed"
+stored := listPartsFor(uid)!
+byNum := map[int]Part{}
+for _, p := range stored { byNum[p.PartNumber] = p }
+rel := blobFile(bucket + "/" + key + "/mp/" + uid)
+fullOut := filepath.Join(dataDir, rel)
+os.MkdirAll(filepath.Dir(fullOut), 0755)!
+outF := os.Create(fullOut)!
+var totalSize int64
+var md5Concat bytes.Buffer
+prevNum := 0
+for idx, rp := range req.Parts {
+if rp.PartNumber <= prevNum {
+_ = outF.Close()
+removeBlob(rel)
+FAIL true 400 "InvalidPartOrder|The list of parts was not in ascending order."
+}
+prevNum = rp.PartNumber
+sp, ok := byNum[rp.PartNumber]
+if !ok {
+_ = outF.Close()
+removeBlob(rel)
+FAIL true 400 "InvalidPart|One or more of the specified parts could not be found."
+}
+if idx < len(req.Parts)-1 && sp.Size < 5242880 {
+_ = outF.Close()
+removeBlob(rel)
+FAIL true 400 "EntityTooSmall|Your proposed upload is smaller than the minimum allowed object size."
+}
+want := strings.Trim(rp.ETag, "\"")
+got := strings.Trim(sp.Etag, "\"")
+if want != got {
+_ = outF.Close()
+removeBlob(rel)
+FAIL true 400 "InvalidPart|Part ETag mismatch."
+}
+pf := openBlob(sp.DiskPath)!
+copied := io.Copy(outF, pf)!
+_ = pf.Close()
+totalSize += copied
+rawMd5, _ := hex.DecodeString(got)
+md5Concat.Write(rawMd5)
+}
+_ = outF.Close()
+finalEtag := "\"" + md5Hex(md5Concat.Bytes()) + "-" + strconv.Itoa(len(req.Parts)) + "\""
+existing, exErr := findObj(bucket, key)
+oldDisk := ""
+rec := ObjMeta{Bucket: bucket, Key: key, Size: totalSize, Etag: finalEtag, ContentType: mp.ContentType, MetaJson: mp.MetaJson, DiskPath: rel, LastModified: nowISO()}
+if exErr == nil {
+rec.Id = existing.Id
+oldDisk = existing.DiskPath
+}
+mp.State = Completed
+TX in db {
+_ = SaveMultipartTx(tx, mp)!
+_ = SaveObjMetaTx(tx, rec)!
+for _, sp := range stored {
+DeletePartTx(tx, sp.Id)!
+}
+}
+for _, sp := range stored { removeBlob(sp.DiskPath) }
+if oldDisk != "" && oldDisk != rel { removeBlob(oldDisk) }
+R "<?xml version=\"1.0\" encoding=\"UTF-8\"?><CompleteMultipartUploadResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Location>/" + xmlEsc(bucket) + "/" + xmlEsc(key) + "</Location><Bucket>" + xmlEsc(bucket) + "</Bucket><Key>" + xmlEsc(key) + "</Key><ETag>" + xmlEsc(finalEtag) + "</ETag></CompleteMultipartUploadResult>"
+}
+
+F abortMultipart(bucket:s,key:s,uid:s,ctx:ReqCtx)->?any{
+mp, err := findUpload(uid)
+FAIL err != nil || mp.Bucket != bucket || mp.Key != key || mp.State != Initiated 404 "NoSuchUpload|The specified multipart upload does not exist."
+FAIL mp.State.CanTransition(Aborted) != nil 409 "InvalidRequest|Upload is not in Initiated state"
+stored := listPartsFor(uid)!
+mp.State = Aborted
+TX in db {
+_ = SaveMultipartTx(tx, mp)!
+for _, sp := range stored {
+DeletePartTx(tx, sp.Id)!
+}
+}
+for _, sp := range stored { removeBlob(sp.DiskPath) }
+ctx.Out[":status"] = "204"
+R nil
+}

@@ -988,6 +988,100 @@ STORE Item in db as "items"
 	}
 }
 
+// HEAD method, wildcard /:key... catch-all path, raw []byte/XML error responses, and ctx.Out[":status"] override.
+func TestV096HeadWildcardRawXMLAndStatus(t *testing.T) {
+	src := `M s3base
+I net/http/httptest
+HTTP * [lock]
+HTTP HEAD /b/:bucket/:key... headObj [as application/xml]
+HTTP GET /b/:bucket/:key... getObj [as application/xml]
+F init(){
+HTTPErrorBody = xmlErr
+}
+F xmlErr(status:i,msg:s)->any{
+R "<Error><Code>" + msg + "</Code></Error>"
+}
+F headObj(ctx:ReqCtx)->?any{
+FAIL ctx.Params["key"] == "missing" 404 "NoSuchKey"
+ctx.Out["ETag"] = "\"abc\""
+R nil
+}
+F getObj(ctx:ReqCtx)->?any{
+FAIL ctx.Params["key"] == "missing" 404 "NoSuchKey"
+if ctx.Query["range"] == "1" {
+ctx.Out[":status"] = "206"
+R []byte("part")
+}
+R "<Ok>" + ctx.Params["bucket"] + "/" + ctx.Params["key"] + "|" + ctx.RawQuery + "</Ok>"
+}
+TEST raw{
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+rec := httptest.NewRecorder()
+mux.ServeHTTP(rec, httptest.NewRequest("GET", "/b/myb/a/b/c.txt?list=2", nil))
+rec.Code == 200
+rec.Body.String() == "<Ok>myb/a/b/c.txt|list=2</Ok>"
+rec = httptest.NewRecorder()
+mux.ServeHTTP(rec, httptest.NewRequest("GET", "/b/myb/a/b/c.txt?range=1", nil))
+rec.Code == 206
+rec.Body.String() == "part"
+rec = httptest.NewRecorder()
+mux.ServeHTTP(rec, httptest.NewRequest("GET", "/b/myb/missing", nil))
+rec.Code == 404
+rec.Body.String() == "<Error><Code>NoSuchKey</Code></Error>"
+rec = httptest.NewRecorder()
+mux.ServeHTTP(rec, httptest.NewRequest("HEAD", "/b/myb/a/b.txt", nil))
+rec.Code == 200
+rec.Header().Get("ETag") == "\"abc\""
+rec.Body.String() == ""
+rec = httptest.NewRecorder()
+mux.ServeHTTP(rec, httptest.NewRequest("HEAD", "/b/myb/missing", nil))
+rec.Code == 404
+rec.Body.String() == ""
+}
+`
+	transpileAndGoTest(t, src, "s3base")
+}
+
+// [stream] upload via ctx.BodyReader, streaming download via io.ReadCloser, multi-var `var a, b T`, and lowercase x-* header casing.
+func TestV097StreamVarMultiAndRawHeaders(t *testing.T) {
+	src := `M strm
+I io
+I net/http/httptest
+HTTP PUT /up upload [as application/octet-stream] [stream]
+HTTP GET /down download [as application/octet-stream]
+F upload(ctx:ReqCtx)->?any{
+var a, b int
+if true {
+a = 2
+b = 3
+}
+data := io.ReadAll(ctx.BodyReader)!
+ctx.Out["x-amz-meta-key1"] = "val1"
+R fmt.Sprintf("%d:%s:%d", len(ctx.Body), string(data), a+b)
+}
+F download(ctx:ReqCtx)->any{
+ctx.Out["x-amz-meta-lower"] = "ok"
+R io.NopCloser(strings.NewReader("streamed-bytes"))
+}
+TEST strm{
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+rec := httptest.NewRecorder()
+mux.ServeHTTP(rec, httptest.NewRequest("PUT", "/up", strings.NewReader("hello")))
+rec.Code == 200
+rec.Body.String() == "0:hello:5"
+rec.Header()["x-amz-meta-key1"][0] == "val1"
+rec = httptest.NewRecorder()
+mux.ServeHTTP(rec, httptest.NewRequest("GET", "/down", nil))
+rec.Code == 200
+rec.Body.String() == "streamed-bytes"
+rec.Header()["x-amz-meta-lower"][0] == "ok"
+}
+`
+	transpileAndGoTest(t, src, "strm")
+}
+
 // v0.9.6 (found writing examples/google_login): an explicit `I crypto/rand` is not shadowed by the auto-import of
 // math/rand, and TEST blocks can use the packages the file imports explicitly (plus url, base64, sha256, hex).
 func TestV096ExplicitImportsAndTestImports(t *testing.T) {

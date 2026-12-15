@@ -1,0 +1,96 @@
+M main
+I net/http/httptest
+
+TEST s3_core_and_multipart{
+tmpDir := os.TempDir() + "/dens_s3_test_" + strconv.Itoa(os.Getpid())
+defer os.RemoveAll(tmpDir)
+openS3(tmpDir+"/meta.db", tmpDir+"/blobs") == nil
+seedCred("AKTEST", "SKTEST", "u1", "Tester") == nil
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+
+signAndCall := func(method, target, body, ak, sk string, extra map[string]string) *httptest.ResponseRecorder {
+req := httptest.NewRequest(method, "http://s3.test"+target, strings.NewReader(body))
+amzDate := "20261215T120000Z"
+dateStamp := "20261215"
+payloadHash := sha256Hex([]byte(body))
+req.Header.Set("X-Amz-Date", amzDate)
+req.Header.Set("X-Amz-Content-Sha256", payloadHash)
+for k, v := range extra { req.Header.Set(k, v) }
+hdrs := map[string]string{"host": "s3.test", "x-amz-content-sha256": payloadHash, "x-amz-date": amzDate}
+signed := "host;x-amz-content-sha256;x-amz-date"
+sig := computeSigV4(method, req.URL.EscapedPath(), canonicalQuery(req.URL.RawQuery, false), hdrs, signed, payloadHash, amzDate, dateStamp, "us-east-1", "s3", sk)
+req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+ak+"/"+dateStamp+"/us-east-1/s3/aws4_request, SignedHeaders="+signed+", Signature="+sig)
+rec := httptest.NewRecorder()
+mux.ServeHTTP(rec, req)
+return rec
+}
+
+// 1. Unsigned request rejected with 403 XML
+unauth := httptest.NewRecorder()
+mux.ServeHTTP(unauth, httptest.NewRequest("GET", "http://s3.test/", nil))
+unauth.Code == 403
+strings.Contains(unauth.Body.String(), "<Code>AccessDenied</Code>") == true
+
+// 2. Bad signature rejected with 403 SignatureDoesNotMatch
+badSig := signAndCall("GET", "/", "", "AKTEST", "WRONGSECRET", nil)
+badSig.Code == 403
+strings.Contains(badSig.Body.String(), "<Code>SignatureDoesNotMatch</Code>") == true
+
+// 3. Bucket CRUD
+r := signAndCall("PUT", "/my-bucket", "", "AKTEST", "SKTEST", nil)
+r.Code == 200
+r = signAndCall("HEAD", "/my-bucket", "", "AKTEST", "SKTEST", nil)
+r.Code == 200
+r = signAndCall("GET", "/", "", "AKTEST", "SKTEST", nil)
+r.Code == 200
+strings.Contains(r.Body.String(), "<Name>my-bucket</Name>") == true
+
+// 4. Put / Get / Head / Range / If-None-Match / Copy / List v2
+r = signAndCall("PUT", "/my-bucket/docs/hello.txt", "hello world!", "AKTEST", "SKTEST", map[string]string{"Content-Type": "text/plain", "X-Amz-Meta-Author": "marco"})
+r.Code == 200
+etag := r.Header().Get("ETag")
+etag == "\"fc3ff98e8c6a0d3087d515c0473f8677\""
+
+r = signAndCall("GET", "/my-bucket/docs/hello.txt", "", "AKTEST", "SKTEST", nil)
+r.Code == 200
+r.Body.String() == "hello world!"
+r.Header()["x-amz-meta-author"][0] == "marco"
+
+r = signAndCall("GET", "/my-bucket/docs/hello.txt", "", "AKTEST", "SKTEST", map[string]string{"Range": "bytes=0-4"})
+r.Code == 206
+r.Body.String() == "hello"
+
+r = signAndCall("GET", "/my-bucket/docs/hello.txt", "", "AKTEST", "SKTEST", map[string]string{"If-None-Match": etag})
+r.Code == 304
+
+r = signAndCall("PUT", "/my-bucket/docs/copy.txt", "", "AKTEST", "SKTEST", map[string]string{"X-Amz-Copy-Source": "/my-bucket/docs/hello.txt"})
+r.Code == 200
+strings.Contains(r.Body.String(), "<CopyObjectResult") == true
+
+r = signAndCall("GET", "/my-bucket?list-type=2&prefix=docs/&max-keys=1", "", "AKTEST", "SKTEST", nil)
+r.Code == 200
+strings.Contains(r.Body.String(), "<IsTruncated>true</IsTruncated>") == true
+
+// 5. Multipart Upload (Initiate -> UploadPart x2 -> Complete -> Get -> Multipart ETag -2)
+r = signAndCall("POST", "/my-bucket/big.bin?uploads", "", "AKTEST", "SKTEST", nil)
+r.Code == 200
+s0 := strings.Index(r.Body.String(), "<UploadId>") + len("<UploadId>")
+s1 := strings.Index(r.Body.String(), "</UploadId>")
+uid := r.Body.String()[s0:s1]
+uid != ""
+
+p1 := signAndCall("PUT", "/my-bucket/big.bin?partNumber=1&uploadId="+uid, strings.Repeat("A", 5*1024*1024), "AKTEST", "SKTEST", nil)
+p1.Code == 200
+p2 := signAndCall("PUT", "/my-bucket/big.bin?partNumber=2&uploadId="+uid, "BBBB", "AKTEST", "SKTEST", nil)
+p2.Code == 200
+
+compXml := "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>" + p1.Header().Get("ETag") + "</ETag></Part><Part><PartNumber>2</PartNumber><ETag>" + p2.Header().Get("ETag") + "</ETag></Part></CompleteMultipartUpload>"
+r = signAndCall("POST", "/my-bucket/big.bin?uploadId="+uid, compXml, "AKTEST", "SKTEST", nil)
+r.Code == 200
+strings.Contains(r.Body.String(), "-2&#34;") == true
+
+r = signAndCall("GET", "/my-bucket/big.bin", "", "AKTEST", "SKTEST", nil)
+r.Code == 200
+len(r.Body.Bytes()) == 5*1024*1024+4
+}

@@ -500,9 +500,10 @@ func Generate(f *parser.File) (*Output, error) {
 			segs := strings.Split(hr.Path, "/")
 			for idx, seg := range segs {
 				if strings.HasPrefix(seg, ":") && len(seg) > 1 {
-					pn := seg[1:]
+					rawPn := seg[1:]
+					pn := strings.TrimSuffix(rawPn, "...")
 					pathParams = append(pathParams, pn)
-					segs[idx] = "{" + pn + "}"
+					segs[idx] = "{" + rawPn + "}"
 				}
 			}
 			goPattern := hr.Method + " " + strings.Join(segs, "/")
@@ -517,7 +518,7 @@ func Generate(f *parser.File) (*Output, error) {
 			}
 			fmt.Fprintf(&body, "\t\tw.Header().Set(\"Content-Type\", %q)\n", ct)
 			if hr.Lock {
-				if hr.Method == "GET" {
+				if hr.Method == "GET" || hr.Method == "HEAD" {
 					fmt.Fprintf(&body, "\t\t_densHTTPMu.RLock()\n\t\tdefer _densHTTPMu.RUnlock()\n")
 				} else {
 					fmt.Fprintf(&body, "\t\t_densHTTPMu.Lock()\n\t\tdefer _densHTTPMu.Unlock()\n")
@@ -553,14 +554,18 @@ func Generate(f *parser.File) (*Output, error) {
 				} else {
 					fmt.Fprintf(&body, "\t\tif _ac, _ae := AuthResolver(r); _ae == nil {\n\t\t\t_ctx = _ac\n\t\t}\n")
 				}
-				fmt.Fprintf(&body, "\t\t_ctx.Params = map[string]string{}\n\t\t_ctx.Query = map[string]string{}\n\t\t_ctx.Headers = map[string]string{}\n\t\t_ctx.Out = map[string]string{}\n\t\t_ctx.QueryAll = map[string][]string(r.URL.Query())\n")
+				fmt.Fprintf(&body, "\t\t_ctx.Method = r.Method\n\t\t_ctx.Path = r.URL.EscapedPath()\n\t\t_ctx.RawQuery = r.URL.RawQuery\n\t\t_ctx.Params = map[string]string{}\n\t\t_ctx.Query = map[string]string{}\n\t\t_ctx.Headers = map[string]string{}\n\t\t_ctx.Out = map[string]string{}\n\t\t_ctx.QueryAll = map[string][]string(r.URL.Query())\n")
 				for _, pn := range pathParams {
 					fmt.Fprintf(&body, "\t\t_ctx.Params[%q] = r.PathValue(%q)\n", pn, pn)
 				}
 				fmt.Fprintf(&body, "\t\tfor _qk, _qv := range r.URL.Query() {\n\t\t\tif len(_qv) > 0 {\n\t\t\t\t_ctx.Query[_qk] = _qv[0]\n\t\t\t}\n\t\t}\n")
 				addImp("io")
-				addImp("bytes")
-				fmt.Fprintf(&body, "\t\t_rawBody, _ := io.ReadAll(r.Body)\n\t\t_ctx.Body = string(_rawBody)\n\t\tr.Body = io.NopCloser(bytes.NewReader(_rawBody))\n")
+				if hr.Stream {
+					fmt.Fprintf(&body, "\t\t_ctx.BodyReader = r.Body\n")
+				} else {
+					addImp("bytes")
+					fmt.Fprintf(&body, "\t\t_rawBody, _ := io.ReadAll(r.Body)\n\t\t_ctx.Body = string(_rawBody)\n\t\tr.Body = io.NopCloser(bytes.NewReader(_rawBody))\n\t\t_ctx.BodyReader = r.Body\n")
+				}
 				fmt.Fprintf(&body, "\t\tfor _hk, _hv := range r.Header {\n\t\t\tif len(_hv) > 0 {\n\t\t\t\t_ctx.Headers[_hk] = _hv[0]\n\t\t\t}\n\t\t}\n\t\t_ctx.Headers[\"Host\"] = r.Host\n")
 			}
 
@@ -571,7 +576,13 @@ func Generate(f *parser.File) (*Output, error) {
 				if hr.AuditAction != "" {
 					fmt.Fprintf(&body, "\t\t\tAuditHook(_ctx, %q, r.Method, r.URL.Path, %s, %s)\n", hr.AuditAction, statusExpr, msgExpr)
 				}
-				fmt.Fprintf(&body, "\t\t\tw.WriteHeader(%s)\n\t\t\t_ = json.NewEncoder(w).Encode(HTTPErrorBody(%s, %s))\n\t\t\treturn\n", statusExpr, statusExpr, msgExpr)
+				if hr.Method == "HEAD" {
+					fmt.Fprintf(&body, "\t\t\tw.WriteHeader(%s)\n\t\t\treturn\n", statusExpr)
+				} else if isRaw {
+					fmt.Fprintf(&body, "\t\t\tw.WriteHeader(%s)\n\t\t\t_eb := HTTPErrorBody(%s, %s)\n\t\t\tif _es, _ok := _eb.(string); _ok {\n\t\t\t\t_, _ = fmt.Fprint(w, _es)\n\t\t\t} else {\n\t\t\t\t_ = json.NewEncoder(w).Encode(_eb)\n\t\t\t}\n\t\t\treturn\n", statusExpr, statusExpr, msgExpr)
+				} else {
+					fmt.Fprintf(&body, "\t\t\tw.WriteHeader(%s)\n\t\t\t_ = json.NewEncoder(w).Encode(HTTPErrorBody(%s, %s))\n\t\t\treturn\n", statusExpr, statusExpr, msgExpr)
+				}
 			}
 			writeResp := func() {
 				if needCtx {
@@ -580,15 +591,36 @@ func Generate(f *parser.File) (*Output, error) {
 				if hr.AuditAction != "" {
 					fmt.Fprintf(&body, "\t\tAuditHook(_ctx, %q, r.Method, r.URL.Path, http.StatusOK, \"\")\n", hr.AuditAction)
 				}
+				if hr.Method == "HEAD" {
+					defSt := hr.Status
+					if defSt == 0 {
+						defSt = 200
+					}
+					if needCtx {
+						addImp("strconv")
+						fmt.Fprintf(&body, "\t\t_ = res\n\t\t_st := %d\n\t\tif _sv, _ok := _ctx.Out[\":status\"]; _ok {\n\t\t\tif _sn, _se := strconv.Atoi(_sv); _se == nil && _sn > 0 {\n\t\t\t\t_st = _sn\n\t\t\t}\n\t\t}\n\t\tw.WriteHeader(_st)\n", defSt)
+					} else {
+						fmt.Fprintf(&body, "\t\t_ = res\n\t\tw.WriteHeader(%d)\n", defSt)
+					}
+					return
+				}
 				if hr.Status == 204 {
 					fmt.Fprintf(&body, "\t\t_ = res\n\t\tw.WriteHeader(http.StatusNoContent)\n")
 					return
 				}
-				if hr.Status != 0 && hr.Status != 200 {
+				defSt := hr.Status
+				if defSt == 0 {
+					defSt = 200
+				}
+				if needCtx {
+					addImp("strconv")
+					fmt.Fprintf(&body, "\t\t_st := %d\n\t\tif _sv, _ok := _ctx.Out[\":status\"]; _ok {\n\t\t\tif _sn, _se := strconv.Atoi(_sv); _se == nil && _sn > 0 {\n\t\t\t\t_st = _sn\n\t\t\t}\n\t\t}\n\t\tif _st == 204 || _st == 304 {\n\t\t\t_ = res\n\t\t\tw.WriteHeader(_st)\n\t\t\treturn\n\t\t}\n\t\tif _st != 200 {\n\t\t\tw.WriteHeader(_st)\n\t\t}\n", defSt)
+				} else if hr.Status != 0 && hr.Status != 200 {
 					fmt.Fprintf(&body, "\t\tw.WriteHeader(%d)\n", hr.Status)
 				}
 				if isRaw {
-					fmt.Fprintf(&body, "\t\t_, _ = fmt.Fprint(w, res)\n")
+					addImp("io")
+					fmt.Fprintf(&body, "\t\tif res != nil {\n\t\t\tswitch _rv := res.(type) {\n\t\t\tcase io.ReadCloser:\n\t\t\t\tdefer _rv.Close()\n\t\t\t\t_, _ = io.Copy(w, _rv)\n\t\t\tcase io.Reader:\n\t\t\t\t_, _ = io.Copy(w, _rv)\n\t\t\tcase []byte:\n\t\t\t\t_, _ = w.Write(_rv)\n\t\t\tdefault:\n\t\t\t\t_, _ = fmt.Fprint(w, _rv)\n\t\t\t}\n\t\t}\n")
 				} else {
 					fmt.Fprintf(&body, "\t\t_ = json.NewEncoder(w).Encode(res)\n")
 				}
@@ -1609,21 +1641,38 @@ func emitStmt(out *bytes.Buffer, text, retType string, hasErr bool, imports map[
 		}
 	} else if strings.HasPrefix(t, "var ") {
 		fields := strings.Fields(t)
-		if len(fields) >= 2 && !strings.ContainsAny(fields[1], " .()[]=") {
-			declared[fields[1]] = true
+		// Track all comma-separated variable names (e.g. `var start, end int64`) so subsequent `=` is not rewritten to `:=`.
+		var names []string
+		typeIdx := 2
+		for fi := 1; fi < len(fields); fi++ {
+			tok := fields[fi]
+			hasComma := strings.HasSuffix(tok, ",")
+			name := strings.TrimSuffix(tok, ",")
+			if name != "" && !strings.ContainsAny(name, " .()[]=") {
+				declared[name] = true
+				names = append(names, name)
+			}
+			typeIdx = fi + 1
+			if !hasComma {
+				break
+			}
 		}
-		if len(fields) >= 3 && fields[2] != "=" && !strings.HasPrefix(fields[2], "=") {
-			if mapped, _ := goType(fields[2]); mapped != "" && mapped != fields[2] {
-				if pos := strings.Index(t, fields[1]); pos >= 0 {
-					afterName := t[pos+len(fields[1]):]
-					if tpos := strings.Index(afterName, fields[2]); tpos >= 0 {
-						t = t[:pos+len(fields[1])] + afterName[:tpos] + mapped + afterName[tpos+len(fields[2]):]
+		if len(fields) > typeIdx && fields[typeIdx] != "=" && !strings.HasPrefix(fields[typeIdx], "=") {
+			typeTok := fields[typeIdx]
+			if mapped, _ := goType(typeTok); mapped != "" && mapped != typeTok {
+				lastVar := fields[typeIdx-1]
+				if pos := strings.LastIndex(t, lastVar); pos >= 0 {
+					afterName := t[pos+len(lastVar):]
+					if tpos := strings.Index(afterName, typeTok); tpos >= 0 {
+						t = t[:pos+len(lastVar)] + afterName[:tpos] + mapped + afterName[tpos+len(typeTok):]
 					}
 				}
 			}
 			if currentSliceVars != nil {
-				if mapped, _ := goType(fields[2]); strings.HasPrefix(mapped, "[]") || strings.HasPrefix(fields[2], "[]") {
-					currentSliceVars[fields[1]] = true
+				if mapped, _ := goType(typeTok); strings.HasPrefix(mapped, "[]") || strings.HasPrefix(typeTok, "[]") {
+					for _, nm := range names {
+						currentSliceVars[nm] = true
+					}
 				}
 			}
 		}

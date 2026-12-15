@@ -1,0 +1,335 @@
+M main
+// Bucket CRUD, ListObjects v1 & v2 (prefix, delimiter, pagination), ListMultipartUploads, and Batch DeleteObjects.
+
+HTTP * [lock]
+HTTP GET / listBuckets [as application/xml]
+HTTP PUT /:bucket createBucket [as application/xml]
+HTTP HEAD /:bucket headBucket [as application/xml]
+HTTP DELETE /:bucket deleteBucket [as application/xml]
+HTTP GET /:bucket getBucket [as application/xml]
+HTTP POST /:bucket postBucket [as application/xml]
+
+F listBuckets(ctx:ReqCtx)->?any{
+cred := authS3(ctx)!
+bs := ListBucket("ORDER BY name ASC")!
+owned := bs | ?(.owner == cred.UserId)
+prefix := ctx.Query["prefix"]
+if prefix != "" {
+owned = owned | ?(strings.HasPrefix(.name, prefix))
+}
+contTok := ctx.Query["continuation-token"]
+if contTok != "" {
+if dec, err := base64.StdEncoding.DecodeString(contTok); err == nil {
+after := string(dec)
+owned = owned | ?(.name > after)
+}
+}
+maxB := 10000
+if mb := ctx.Query["max-buckets"]; mb != "" {
+n, err := strconv.Atoi(mb)
+FAIL err != nil || n < 1 || n > 10000 400 "InvalidArgument|Invalid max-buckets"
+maxB = n
+}
+nextTok := ""
+if len(owned) > maxB {
+nextTok = base64.StdEncoding.EncodeToString([]byte(owned[maxB-1].Name))
+owned = owned[:maxB]
+}
+var b strings.Builder
+b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListAllMyBucketsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Owner><ID>")
+b.WriteString(xmlEsc(cred.UserId))
+b.WriteString("</ID><DisplayName>")
+b.WriteString(xmlEsc(cred.DisplayName))
+b.WriteString("</DisplayName></Owner><Buckets>")
+for _, bk := range owned {
+b.WriteString("<Bucket><Name>")
+b.WriteString(xmlEsc(bk.Name))
+b.WriteString("</Name><CreationDate>")
+b.WriteString(xmlEsc(bk.CreatedAt))
+b.WriteString("</CreationDate></Bucket>")
+}
+b.WriteString("</Buckets>")
+if prefix != "" { b.WriteString("<Prefix>" + xmlEsc(prefix) + "</Prefix>") }
+if nextTok != "" { b.WriteString("<ContinuationToken>" + xmlEsc(nextTok) + "</ContinuationToken>") }
+b.WriteString("</ListAllMyBucketsResult>")
+R b.String()
+}
+
+F createBucket(ctx:ReqCtx)->?any{
+cred := authS3(ctx)!
+name := ctx.Params["bucket"]
+FAIL !validBucketName(name) 400 "InvalidBucketName|The specified bucket is not valid."
+existing, err := findBucket(name)
+if err == nil {
+if existing.Owner == cred.UserId {
+ctx.Out["Location"] = "/" + name
+R ""
+}
+FAIL true 409 "BucketAlreadyExists|The requested bucket name is not available."
+}
+_ = SaveBucket(Bucket{Name: name, Owner: cred.UserId, CreatedAt: nowISO()})!
+ctx.Out["Location"] = "/" + name
+R ""
+}
+
+F headBucket(ctx:ReqCtx)->?any{
+_ = authS3(ctx)!
+_, err := findBucket(ctx.Params["bucket"])
+FAIL err != nil 404 "NoSuchBucket|The specified bucket does not exist"
+R nil
+}
+
+F deleteBucket(ctx:ReqCtx)->?any{
+_ = authS3(ctx)!
+name := ctx.Params["bucket"]
+bk, err := findBucket(name)
+FAIL err != nil 404 "NoSuchBucket|The specified bucket does not exist"
+objs := listObjsInBucket(name)!
+FAIL len(objs) > 0 409 "BucketNotEmpty|The bucket you tried to delete is not empty"
+DeleteBucket(bk.Id)!
+ctx.Out[":status"] = "204"
+R nil
+}
+
+F getBucket(ctx:ReqCtx)->?any{
+_ = authS3(ctx)!
+name := ctx.Params["bucket"]
+_, err := findBucket(name)
+FAIL err != nil 404 "NoSuchBucket|The specified bucket does not exist"
+if _, hasLoc := ctx.QueryAll["location"]; hasLoc {
+R "<?xml version=\"1.0\" encoding=\"UTF-8\"?><LocationConstraint xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"></LocationConstraint>"
+}
+if _, hasVer := ctx.QueryAll["versions"]; hasVer {
+return listObjectVersionsXML(name, ctx)
+}
+if _, hasUp := ctx.QueryAll["uploads"]; hasUp {
+return listMultipartUploadsXML(name, ctx)
+}
+if ctx.Query["list-type"] == "2" {
+return listObjectsV2XML(name, ctx)
+}
+return listObjectsV1XML(name, ctx)
+}
+
+F parseMaxKeys(raw:s)->?i{
+R raw == "" => 1000
+n, err := strconv.Atoi(raw)
+FAIL err != nil || n < 0 400 "InvalidArgument|Argument max-keys must be a non-negative integer"
+if n > 1000 { R 1000 }
+R n
+}
+
+// Computes paginated Contents + CommonPrefixes for both ListObjects v1 and v2.
+F paginateObjects(objs:[]ObjMeta,prefix:s,delim:s,afterKey:s,maxKeys:i)->([]ObjMeta,[]s,b,s){
+var contents []ObjMeta
+var prefixes []s
+if maxKeys == 0 {
+R contents, prefixes, false, ""
+}
+seenPrefix := map[string]bool{}
+truncated := false
+lastKey := ""
+count := 0
+for _, o := range objs {
+if prefix != "" && !strings.HasPrefix(o.Key, prefix) { continue }
+if afterKey != "" && o.Key <= afterKey { continue }
+if delim != "" {
+rest := o.Key[len(prefix):]
+if di := strings.Index(rest, delim); di >= 0 {
+cp := prefix + rest[:di+len(delim)]
+if afterKey != "" && cp <= afterKey { continue }
+if seenPrefix[cp] { continue }
+if count >= maxKeys {
+truncated = true
+break
+}
+seenPrefix[cp] = true
+prefixes = append(prefixes, cp)
+lastKey = cp
+count++
+continue
+}
+}
+if count >= maxKeys {
+truncated = true
+break
+}
+contents = append(contents, o)
+lastKey = o.Key
+count++
+}
+R contents, prefixes, truncated, lastKey
+}
+
+F listObjectsV1XML(name:s,ctx:ReqCtx)->?any{
+prefix := ctx.Query["prefix"]
+delim := ctx.Query["delimiter"]
+marker := ctx.Query["marker"]
+encType := ctx.Query["encoding-type"]
+FAIL encType != "" && encType != "url" 400 "InvalidArgument|Invalid Encoding Method specified in Request"
+FAIL ctx.Query["allow-unordered"] == "true" && delim != "" 400 "InvalidArgument|allow-unordered cannot be used with delimiter"
+maxKeys := parseMaxKeys(ctx.Query["max-keys"])!
+objs := listObjsInBucket(name)!
+contents, prefixes, truncated, lastKey := paginateObjects(objs, prefix, delim, marker, maxKeys)
+var b strings.Builder
+b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">")
+b.WriteString("<Name>" + xmlEsc(name) + "</Name>")
+b.WriteString("<Prefix>" + xmlEsc(prefix) + "</Prefix>")
+b.WriteString("<Marker>" + xmlEsc(encodeS3Key(marker, encType)) + "</Marker>")
+if delim != "" { b.WriteString("<Delimiter>" + xmlEsc(encodeS3Key(delim, encType)) + "</Delimiter>") }
+b.WriteString("<MaxKeys>" + strconv.Itoa(maxKeys) + "</MaxKeys>")
+if encType != "" { b.WriteString("<EncodingType>" + xmlEsc(encType) + "</EncodingType>") }
+b.WriteString("<IsTruncated>" + strconv.FormatBool(truncated) + "</IsTruncated>")
+if truncated && delim != "" { b.WriteString("<NextMarker>" + xmlEsc(encodeS3Key(lastKey, encType)) + "</NextMarker>") }
+for _, o := range contents {
+b.WriteString("<Contents><Key>" + xmlEsc(encodeS3Key(o.Key, encType)) + "</Key><LastModified>" + xmlEsc(o.LastModified) + "</LastModified><ETag>" + xmlEsc(o.Etag) + "</ETag><Size>" + strconv.FormatInt(o.Size, 10) + "</Size><StorageClass>STANDARD</StorageClass></Contents>")
+}
+for _, cp := range prefixes {
+b.WriteString("<CommonPrefixes><Prefix>" + xmlEsc(encodeS3Key(cp, encType)) + "</Prefix></CommonPrefixes>")
+}
+b.WriteString("</ListBucketResult>")
+R b.String()
+}
+
+F listObjectsV2XML(name:s,ctx:ReqCtx)->?any{
+prefix := ctx.Query["prefix"]
+delim := ctx.Query["delimiter"]
+startAfter := ctx.Query["start-after"]
+contTok := ctx.Query["continuation-token"]
+encType := ctx.Query["encoding-type"]
+FAIL encType != "" && encType != "url" 400 "InvalidArgument|Invalid Encoding Method specified in Request"
+FAIL ctx.Query["allow-unordered"] == "true" && delim != "" 400 "InvalidArgument|allow-unordered cannot be used with delimiter"
+maxKeys := parseMaxKeys(ctx.Query["max-keys"])!
+afterKey := startAfter
+if contTok != "" {
+dec, err := base64.StdEncoding.DecodeString(contTok)
+FAIL err != nil 400 "InvalidArgument|Invalid continuation-token"
+afterKey = string(dec)
+}
+objs := listObjsInBucket(name)!
+contents, prefixes, truncated, lastKey := paginateObjects(objs, prefix, delim, afterKey, maxKeys)
+var b strings.Builder
+b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">")
+b.WriteString("<Name>" + xmlEsc(name) + "</Name>")
+b.WriteString("<Prefix>" + xmlEsc(encodeS3Key(prefix, encType)) + "</Prefix>")
+if delim != "" { b.WriteString("<Delimiter>" + xmlEsc(encodeS3Key(delim, encType)) + "</Delimiter>") }
+b.WriteString("<KeyCount>" + strconv.Itoa(len(contents)+len(prefixes)) + "</KeyCount>")
+b.WriteString("<MaxKeys>" + strconv.Itoa(maxKeys) + "</MaxKeys>")
+if startAfter != "" { b.WriteString("<StartAfter>" + xmlEsc(encodeS3Key(startAfter, encType)) + "</StartAfter>") }
+if _, hasCt := ctx.QueryAll["continuation-token"]; hasCt { b.WriteString("<ContinuationToken>" + xmlEsc(contTok) + "</ContinuationToken>") }
+if encType != "" { b.WriteString("<EncodingType>" + xmlEsc(encType) + "</EncodingType>") }
+b.WriteString("<IsTruncated>" + strconv.FormatBool(truncated) + "</IsTruncated>")
+if truncated {
+nextTok := base64.StdEncoding.EncodeToString([]byte(lastKey))
+b.WriteString("<NextContinuationToken>" + xmlEsc(nextTok) + "</NextContinuationToken>")
+}
+for _, o := range contents {
+b.WriteString("<Contents><Key>" + xmlEsc(encodeS3Key(o.Key, encType)) + "</Key><LastModified>" + xmlEsc(o.LastModified) + "</LastModified><ETag>" + xmlEsc(o.Etag) + "</ETag><Size>" + strconv.FormatInt(o.Size, 10) + "</Size><StorageClass>STANDARD</StorageClass></Contents>")
+}
+for _, cp := range prefixes {
+b.WriteString("<CommonPrefixes><Prefix>" + xmlEsc(encodeS3Key(cp, encType)) + "</Prefix></CommonPrefixes>")
+}
+b.WriteString("</ListBucketResult>")
+R b.String()
+}
+
+F listObjectVersionsXML(name:s,ctx:ReqCtx)->?any{
+objs := listObjsInBucket(name)!
+var b strings.Builder
+b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListVersionsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">")
+b.WriteString("<Name>" + xmlEsc(name) + "</Name><Prefix></Prefix><KeyMarker></KeyMarker><VersionIdMarker></VersionIdMarker><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>")
+for _, o := range objs {
+b.WriteString("<Version><Key>" + xmlEsc(o.Key) + "</Key><VersionId>null</VersionId><IsLatest>true</IsLatest><LastModified>" + xmlEsc(o.LastModified) + "</LastModified><ETag>" + xmlEsc(o.Etag) + "</ETag><Size>" + strconv.FormatInt(o.Size, 10) + "</Size><StorageClass>STANDARD</StorageClass></Version>")
+}
+b.WriteString("</ListVersionsResult>")
+R b.String()
+}
+
+F listMultipartUploadsXML(name:s,ctx:ReqCtx)->?any{
+ups := listUploadsInBucket(name)!
+prefix := ctx.Query["prefix"]
+filtered := ups | ?(prefix == "" || strings.HasPrefix(.key, prefix))
+var b strings.Builder
+b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListMultipartUploadsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">")
+b.WriteString("<Bucket>" + xmlEsc(name) + "</Bucket><IsTruncated>false</IsTruncated>")
+for _, u := range filtered {
+b.WriteString("<Upload><Key>" + xmlEsc(u.Key) + "</Key><UploadId>" + xmlEsc(u.UploadId) + "</UploadId><StorageClass>STANDARD</StorageClass><Initiated>" + xmlEsc(u.CreatedAt) + "</Initiated></Upload>")
+}
+b.WriteString("</ListMultipartUploadsResult>")
+R b.String()
+}
+
+F postBucket(ctx:ReqCtx)->?any{
+cred := authS3(ctx)!
+name := ctx.Params["bucket"]
+bk, err := findBucket(name)
+FAIL err != nil 404 "NoSuchBucket|The specified bucket does not exist"
+FAIL bk.Owner != cred.UserId 403 "AccessDenied|Access Denied"
+_, hasDel := ctx.QueryAll["delete"]
+FAIL !hasDel 400 "InvalidRequest|Unsupported POST operation on bucket"
+type delObj struct {
+Key              string `xml:"Key"`
+ETag             string `xml:"ETag"`
+LastModifiedTime string `xml:"LastModifiedTime"`
+Size             *int64 `xml:"Size"`
+}
+type delReq struct {
+Quiet bool     `xml:"Quiet"`
+Objs  []delObj `xml:"Object"`
+}
+var req delReq
+FAIL xml.Unmarshal(rawPayload(ctx), &req) != nil 400 "MalformedXML|The XML you provided was not well-formed"
+type delErr struct { Key, Code, Msg string }
+var deleted []string
+var delErrs []delErr
+var toRemove []string
+TX in db {
+for _, item := range req.Objs {
+var id int
+var dp, etag, lm string
+var sz int64
+qErr := tx.QueryRow("SELECT id, disk_path, etag, last_modified, size FROM objects WHERE bucket = ? AND \"key\" = ?", name, item.Key).Scan(&id, &dp, &etag, &lm, &sz)
+hasCond := item.ETag != "" || item.LastModifiedTime != "" || item.Size != nil
+if qErr != nil {
+if hasCond {
+delErrs = append(delErrs, delErr{item.Key, "NoSuchKey", "The specified key does not exist."})
+continue
+}
+deleted = append(deleted, item.Key)
+continue
+}
+if item.ETag != "" && item.ETag != "*" && strings.Trim(item.ETag, "\"") != strings.Trim(etag, "\"") {
+delErrs = append(delErrs, delErr{item.Key, "PreconditionFailed", "At least one of the pre-conditions you specified did not hold"})
+continue
+}
+if item.LastModifiedTime != "" {
+if wantT, ok := parseHTTPDate(item.LastModifiedTime); ok && !parseISO(lm).Equal(wantT) {
+delErrs = append(delErrs, delErr{item.Key, "PreconditionFailed", "At least one of the pre-conditions you specified did not hold"})
+continue
+}
+}
+if item.Size != nil && *item.Size != sz {
+delErrs = append(delErrs, delErr{item.Key, "PreconditionFailed", "At least one of the pre-conditions you specified did not hold"})
+continue
+}
+DeleteObjMetaTx(tx, id)!
+toRemove = append(toRemove, dp)
+deleted = append(deleted, item.Key)
+}
+}
+for _, dp := range toRemove {
+removeBlob(dp)
+}
+var b strings.Builder
+b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?><DeleteResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">")
+if !req.Quiet {
+for _, k := range deleted {
+b.WriteString("<Deleted><Key>" + xmlEsc(k) + "</Key></Deleted>")
+}
+}
+for _, de := range delErrs {
+b.WriteString("<Error><Key>" + xmlEsc(de.Key) + "</Key><Code>" + xmlEsc(de.Code) + "</Code><Message>" + xmlEsc(de.Msg) + "</Message></Error>")
+}
+b.WriteString("</DeleteResult>")
+R b.String()
+}

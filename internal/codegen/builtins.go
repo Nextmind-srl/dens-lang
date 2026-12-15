@@ -76,6 +76,7 @@ func _densFirst[T any](xs []T) T {
 		addImportIfMissing(imports, "encoding/json")
 		addImportIfMissing(imports, "errors")
 		addImportIfMissing(imports, "fmt")
+		addImportIfMissing(imports, "io")
 		addImportIfMissing(imports, "net/http")
 		addImportIfMissing(imports, "strings")
 		body.WriteString(builtinEnterpriseHTTP)
@@ -569,17 +570,28 @@ type ReqCtx struct {
 	UserId   string
 	Role     string
 	TenantId string
+	Method   string
+	Path     string // raw escaped URL path (e.g. for AWS SigV4)
+	RawQuery string // raw query string (e.g. for AWS SigV4)
 	Params   map[string]string
 	Query    map[string]string   // first value of each query parameter
 	QueryAll map[string][]string // every value of each query parameter (?tags=a&tags=b)
 	Headers  map[string]string
-	Out      map[string]string // response headers: ctx.Out["Allow"] = "GET" (sent with the success and the error response)
-	Body     string            // raw request body (use J.str/J.has/J.present on it)
+	Out        map[string]string // response headers: ctx.Out["Allow"] = "GET" (ctx.Out[":status"] overrides status code)
+	Body       string            // raw request body (empty on [stream] routes; use BodyReader instead)
+	BodyReader io.Reader         // streaming request body (unread r.Body on [stream] routes)
 }
 
 func _setOutHeaders(w http.ResponseWriter, h map[string]string) {
 	for k, v := range h {
-		w.Header().Set(k, v)
+		if k == ":status" {
+			continue
+		}
+		if strings.HasPrefix(k, "x-") {
+			w.Header()[k] = []string{v}
+		} else {
+			w.Header().Set(k, v)
+		}
 	}
 }
 

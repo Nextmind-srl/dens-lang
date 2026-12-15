@@ -1,0 +1,9 @@
+.dens_build/
+bench/s3-tests/
+*.db
+*.db-wal
+*.db-shm
+data/
+s3_data/
+__pycache__/
+.pytest_cache/

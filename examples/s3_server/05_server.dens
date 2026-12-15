@@ -1,0 +1,23 @@
+M main
+
+F main(){
+dbPath := os.Getenv("S3_DB")
+dbPath = ? dbPath == "" => "s3_meta.db"
+blobDir := os.Getenv("S3_DATA")
+blobDir = ? blobDir == "" => "s3_data"
+openS3(dbPath, blobDir) !! e => log.Fatal(e)
+// Seed default ceph/s3-tests main + alt credentials (or custom env overrides)
+ak := os.Getenv("S3_ACCESS_KEY")
+sk := os.Getenv("S3_SECRET_KEY")
+ak = ? ak == "" => "0555b35654ad1656d804"
+sk = ? sk == "" => "h7GhxuBLTrlhVUyxSPUKUV8r/2EI4ngqJxD7iBdBYLhwluN30JaT3Q=="
+seedCred(ak, sk, "testid", "M. Tester") !! e => log.Fatal(e)
+seedCred("NOPQRSTUVWXYZABCDEFG", "nopqrstuvwxyzabcdefghijklmnabcdefghijklm", "altid", "john.doe") !! e => log.Fatal(e)
+seedCred("HIJKLMNOPQRSTUVWXYZA", "opqrstuvwxyzabcdefghijklmnopqrstuvwxyzab", "testx$9876543210abcdef", "testx$tenanteduser") !! e => log.Fatal(e)
+port := os.Getenv("PORT")
+port = ? port == "" => "8090"
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+fmt.Println("s3_server (dens) listening on :" + port)
+log.Fatal(http.ListenAndServe(":"+port, mux))
+}

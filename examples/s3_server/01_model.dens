@@ -1,0 +1,223 @@
+M main
+// S3-compatible object storage server in Dens: SQLite STORE metadata, disk blobs, FSM multipart uploads, AWS SigV4.
+I database/sql
+I io
+I crypto/md5
+I crypto/sha256
+I crypto/hmac
+I encoding/hex
+I encoding/base64
+I encoding/xml
+I net/url
+I path/filepath
+I sort
+USE _ "modernc.org/sqlite"
+
+FSM UploadState(Initiated->Completed|Aborted,Completed,Aborted) err="CONFLICT"
+
+T Bucket(id:i,name:s[nonempty],owner:s[nonempty],created_at:s)
+T ObjMeta(id:i,bucket:s[nonempty],key:s[nonempty],size:i64,etag:s,content_type:s,meta_json:s,disk_path:s,last_modified:s)
+T Multipart(id:i,upload_id:s[nonempty],bucket:s[nonempty],key:s[nonempty],owner:s,content_type:s,meta_json:s,state:UploadState,created_at:s)
+T Part(id:i,upload_id:s[nonempty],part_number:i[1..10000],size:i64,etag:s,disk_path:s,last_modified:s)
+T Cred(id:i,access_key:s[nonempty],secret_key:s[nonempty],user_id:s[nonempty],display_name:s)
+T BlobStats(size:i64,md5_hex:s,md5_b64:s)
+
+VAR db:*sql.DB
+VAR dataDir:s="s3_data"
+
+STORE Bucket in db as "buckets"
+STORE ObjMeta in db as "objects"
+STORE Multipart in db as "multiparts"
+STORE Part in db as "parts"
+STORE Cred in db as "creds"
+
+QUERY findBucket(name:s)->Bucket in db "SELECT id, name, owner, created_at FROM buckets WHERE name = :name"
+QUERY findObj(b:s,k:s)->ObjMeta in db "SELECT id, bucket, \"key\", size, etag, content_type, meta_json, disk_path, last_modified FROM objects WHERE bucket = :b AND \"key\" = :k"
+QUERY listObjsInBucket(b:s)->[]ObjMeta in db "SELECT id, bucket, \"key\", size, etag, content_type, meta_json, disk_path, last_modified FROM objects WHERE bucket = :b ORDER BY \"key\" ASC"
+QUERY findUpload(uid:s)->Multipart in db "SELECT id, upload_id, bucket, \"key\", owner, content_type, meta_json, state, created_at FROM multiparts WHERE upload_id = :uid"
+QUERY listUploadsInBucket(b:s)->[]Multipart in db "SELECT id, upload_id, bucket, \"key\", owner, content_type, meta_json, state, created_at FROM multiparts WHERE bucket = :b AND state = 'Initiated' ORDER BY \"key\" ASC, created_at ASC"
+QUERY listPartsFor(uid:s)->[]Part in db "SELECT id, upload_id, part_number, size, etag, disk_path, last_modified FROM parts WHERE upload_id = :uid ORDER BY part_number ASC"
+QUERY findCred(ak:s)->Cred in db "SELECT id, access_key, secret_key, user_id, display_name FROM creds WHERE access_key = :ak"
+
+F init(){
+HTTPErrorBody = s3XmlErr
+}
+
+F s3XmlErr(status:i,msg:s)->any{
+code, text := "InternalError", msg
+parts := strings.SplitN(msg, "|", 2)
+if len(parts) == 2 {
+code, text = parts[0], parts[1]
+} else if msg != "" {
+code = msg
+}
+R "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>" + xmlEsc(code) + "</Code><Message>" + xmlEsc(text) + "</Message></Error>"
+}
+
+F xmlEsc(s:s)->s{
+var b strings.Builder
+_ = xml.EscapeText(&b, []byte(s))
+R b.String()
+}
+
+F openS3(dbPath:s,blobDir:s)->?{
+dataDir = blobDir
+os.MkdirAll(dataDir, 0755)!
+dsn := ? dbPath == ":memory:" => "file::memory:?cache=shared" | _ => dbPath + "?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+d := sql.Open("sqlite", dsn)!
+d.SetMaxOpenConns(1)
+db = d
+InitBucketTable()!
+InitObjMetaTable()!
+InitMultipartTable()!
+InitPartTable()!
+InitCredTable()!
+R nil
+}
+
+F seedCred(ak:s,sk:s,uid:s,name:s)->?{
+_, err := findCred(ak)
+R err == nil => nil
+_ = SaveCred(Cred{AccessKey: ak, SecretKey: sk, UserId: uid, DisplayName: name})!
+R nil
+}
+
+F md5Hex(data:[]byte)->s{
+sum := md5.Sum(data)
+R hex.EncodeToString(sum[:])
+}
+
+F sha256Hex(data:[]byte)->s{
+sum := sha256.Sum256(data)
+R hex.EncodeToString(sum[:])
+}
+
+F blobFile(tag:s)->s{
+h := sha256Hex([]byte(tag))
+R filepath.Join(h[0:2], h)
+}
+
+F writeBlob(rel:s,data:[]byte)->?{
+full := filepath.Join(dataDir, rel)
+os.MkdirAll(filepath.Dir(full), 0755)!
+os.WriteFile(full, data, 0644)!
+R nil
+}
+
+F readBlob(rel:s)->?[]byte{
+b := os.ReadFile(filepath.Join(dataDir, rel))!
+R b
+}
+
+F openBlob(rel:s)->?*os.File{
+f := os.Open(filepath.Join(dataDir, rel))!
+R f
+}
+
+// Streams an io.Reader directly to disk while computing MD5 and byte length in constant memory.
+F streamToBlob(rel:s,src:io.Reader)->?BlobStats{
+full := filepath.Join(dataDir, rel)
+os.MkdirAll(filepath.Dir(full), 0755)!
+f := os.Create(full)!
+defer f.Close()
+h := md5.New()
+n := io.Copy(io.MultiWriter(f, h), src)!
+sum := h.Sum(nil)
+R BlobStats{Size: n, Md5Hex: hex.EncodeToString(sum), Md5B64: base64.StdEncoding.EncodeToString(sum)}
+}
+
+F removeBlob(rel:s){
+if rel != "" {
+_ = os.Remove(filepath.Join(dataDir, rel))
+}
+}
+
+F nowISO()->s{
+R time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+}
+
+F nowHTTP()->s{
+R time.Now().UTC().Format(http.TimeFormat)
+}
+
+F parseISO(iso:s)->time.Time{
+t, err := time.Parse("2006-01-02T15:04:05.000Z", iso)
+if err != nil { R time.Now().UTC() }
+R t.UTC().Truncate(time.Second)
+}
+
+F isoToHTTP(iso:s)->s{
+R parseISO(iso).Format(http.TimeFormat)
+}
+
+F parseHTTPDate(raw:s)->(time.Time,b){
+for _, layout := range []string{http.TimeFormat, time.RFC1123, time.RFC1123Z, time.RFC850, time.ANSIC, time.RFC3339} {
+if t, err := time.Parse(layout, strings.TrimSpace(raw)); err == nil {
+R t.UTC().Truncate(time.Second), true
+}
+}
+R time.Time{}, false
+}
+
+F validBucketName(name:s)->b{
+R len(name) < 3 || len(name) > 63 => false
+R strings.Contains(name, "..") || strings.Contains(name, ".-") || strings.Contains(name, "-.") => false
+for i := 0; i < len(name); i++ {
+c := name[i]
+ok := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.'
+R !ok => false
+}
+first, last := name[0], name[len(name)-1]
+fOk := (first >= 'a' && first <= 'z') || (first >= '0' && first <= '9')
+lOk := (last >= 'a' && last <= 'z') || (last >= '0' && last <= '9')
+R !fOk || !lOk => false
+// reject IPv4-like bucket names (e.g. 192.168.1.1)
+segs := strings.Split(name, ".")
+if len(segs) == 4 {
+allNum := true
+for _, sg := range segs {
+if _, err := strconv.Atoi(sg); err != nil { allNum = false }
+}
+R allNum => false
+}
+R true
+}
+
+F extractUserMeta(ctx:ReqCtx)->s{
+m := map[string]string{}
+for k, v := range ctx.Headers {
+lk := strings.ToLower(k)
+if strings.HasPrefix(lk, "x-amz-meta-") {
+m[strings.TrimPrefix(lk, "x-amz-meta-")] = v
+} else if lk == "cache-control" || lk == "expires" {
+m["__hdr_"+lk] = v
+}
+}
+R J.encode(m)
+}
+
+F applyUserMeta(ctx:ReqCtx,metaJson:s){
+if metaJson == "" || metaJson == "{}" { return }
+var m map[string]string
+if json.Unmarshal([]byte(metaJson), &m) == nil {
+for k, v := range m {
+if k == "__hdr_cache-control" {
+ctx.Out["Cache-Control"] = v
+} else if k == "__hdr_expires" {
+ctx.Out["Expires"] = v
+} else {
+ctx.Out["x-amz-meta-"+k] = v
+}
+}
+}
+}
+
+F encodeS3Key(k:s,encType:s)->s{
+R encType != "url" => k
+// S3 url encoding escapes special chars while keeping '/' unescaped
+parts := strings.Split(k, "/")
+for i, p := range parts {
+parts[i] = awsUriEncode(p)
+}
+R strings.Join(parts, "/")
+}
