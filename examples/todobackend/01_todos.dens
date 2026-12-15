@@ -1,0 +1,93 @@
+M main
+// Todo-Backend (https://todobackend.com) in Dens: SQLite persistence with STORE, CORS with ctx.Out.
+I database/sql
+USE _ "modernc.org/sqlite"
+
+T Todo(id:i,title:s,completed:b,order:i)
+STORE Todo in db as "todos"
+VAR db:*sql.DB
+
+HTTP GET /todos listTodos
+HTTP POST /todos addTodo [status=201]
+HTTP DELETE /todos clearTodos [status=204]
+HTTP OPTIONS /todos preflight [status=204]
+HTTP GET /todos/:id getTodo
+HTTP PATCH /todos/:id patchTodo
+HTTP DELETE /todos/:id deleteTodo [status=204]
+HTTP OPTIONS /todos/:id preflight [status=204]
+
+F openDB(path:s)->?{
+d := sql.Open("sqlite", path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")!
+d.SetMaxOpenConns(1)
+db = d
+InitTodoTable()!
+R nil
+}
+
+// every response carries the CORS headers the browser-based test suite needs
+F cors(ctx:ReqCtx){
+ctx.Out["Access-Control-Allow-Origin"] = "*"
+ctx.Out["Access-Control-Allow-Headers"] = "Content-Type"
+ctx.Out["Access-Control-Allow-Methods"] = "GET, POST, PATCH, DELETE, OPTIONS"
+}
+
+F view(ctx:ReqCtx, t:Todo)->any{
+R J.obj("title", t.Title, "completed", t.Completed, "order", t.Order, "url", "http://" + ctx.Headers["Host"] + "/todos/" + strconv.Itoa(t.Id))
+}
+
+F findTodo(ctx:ReqCtx)->?Todo{
+id, err := strconv.Atoi(ctx.Params["id"])
+FAIL err != nil 404 "todo: not found"
+xs := ListTodo("id=?", id)!
+FAIL len(xs) == 0 404 "todo: not found"
+R xs[0]
+}
+
+F preflight(ctx:ReqCtx)->?any{
+cors(ctx)
+R nil
+}
+
+F listTodos(ctx:ReqCtx)->?any{
+cors(ctx)
+xs := ListTodo("id > 0 ORDER BY id")!
+R xs | @(view(ctx, .))
+}
+
+F addTodo(ctx:ReqCtx)->?any{
+cors(ctx)
+title := J.str(ctx.Body, "title")
+FAIL title == "" 422 "title: can't be blank"
+t := SaveTodo(Todo{Title: title, Order: J.int(ctx.Body, "order")})!
+R view(ctx, t)
+}
+
+F getTodo(ctx:ReqCtx)->?any{
+cors(ctx)
+t := findTodo(ctx)!
+R view(ctx, t)
+}
+
+F patchTodo(ctx:ReqCtx)->?any{
+cors(ctx)
+t := findTodo(ctx)!
+t.Title = J.str(ctx.Body, "title", t.Title)
+t.Completed = J.bool(ctx.Body, "completed", t.Completed)
+t.Order = J.int(ctx.Body, "order", t.Order)
+FAIL t.Title == "" 422 "title: can't be blank"
+t = SaveTodo(t)!
+R view(ctx, t)
+}
+
+F deleteTodo(ctx:ReqCtx)->?any{
+cors(ctx)
+t := findTodo(ctx)!
+DeleteTodo(t.Id)!
+R nil
+}
+
+F clearTodos(ctx:ReqCtx)->?any{
+cors(ctx)
+_ = db.Exec("DELETE FROM todos")!
+R nil
+}

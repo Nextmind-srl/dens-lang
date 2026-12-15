@@ -561,7 +561,7 @@ func Generate(f *parser.File) (*Output, error) {
 				addImp("io")
 				addImp("bytes")
 				fmt.Fprintf(&body, "\t\t_rawBody, _ := io.ReadAll(r.Body)\n\t\t_ctx.Body = string(_rawBody)\n\t\tr.Body = io.NopCloser(bytes.NewReader(_rawBody))\n")
-				fmt.Fprintf(&body, "\t\tfor _hk, _hv := range r.Header {\n\t\t\tif len(_hv) > 0 {\n\t\t\t\t_ctx.Headers[_hk] = _hv[0]\n\t\t\t}\n\t\t}\n")
+				fmt.Fprintf(&body, "\t\tfor _hk, _hv := range r.Header {\n\t\t\tif len(_hv) > 0 {\n\t\t\t\t_ctx.Headers[_hk] = _hv[0]\n\t\t\t}\n\t\t}\n\t\t_ctx.Headers[\"Host\"] = r.Host\n")
 			}
 
 			writeErr := func(statusExpr, msgExpr string) {

@@ -1,0 +1,64 @@
+﻿Schemathesis v4.36.1
+━━━━━━━━━━━━━━━━━━━━
+
+ ✅  Loaded specification from
+ C:\altro-sviluppo\dens-lang\examples\order_fulfillment\openapi.yaml (in
+ 0.53s)
+
+     Base URL:         http://127.0.0.1:8086
+     Specification:    Open API 3.0.3
+     Operations:       13 selected / 13 total
+
+ ✅  API capabilities:
+
+     Supports NULL byte in headers:                            ✘
+     Accepts backslash and control characters in URL paths:    ✓
+
+ ⏭   Examples (in 0.02s)
+
+     ⏭  13 skipped
+
+ ✅  Coverage (in 1.64s)
+
+     ✅ 13 passed
+
+ ✅  Fuzzing (in 2.04s)
+
+     ✅ 13 passed
+
+ ✅  Stateful (in 9.88s)
+
+     Scenarios:    302
+     API Links:    31 covered / 55 selected / 55 total (55 inferred)
+
+     ✅ 302 passed
+
+=================================== WARNINGS ===================================
+
+Missing test data: 1 operation repeatedly returned 404 Not Found, preventing tests from reaching your API's core logic
+
+  - POST /api/orders/{id}/deliver
+
+💡 Check the operations that create this data - their responses do not yield usable identifiers
+
+=================================== SUMMARY ====================================
+
+API Operations:
+  Selected: 13/13
+  Tested: 13
+
+Test Phases:
+  ⏭  Examples
+  ✅ Coverage
+  ✅ Fuzzing
+  ✅ Stateful
+
+Warnings:
+  ⚠️ Missing test data: 1 operation repeatedly returned 404 responses
+
+Test cases:
+  2228 generated, 2228 passed
+
+Seed: 3
+
+============================= 1 warning in 13.69s ==============================

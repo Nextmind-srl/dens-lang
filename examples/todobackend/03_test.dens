@@ -1,0 +1,41 @@
+M main
+I net/http/httptest
+
+TEST api{
+dbFile := os.TempDir() + "/todo_test_" + strconv.Itoa(os.Getpid()) + ".db"
+err := openDB(dbFile)
+err == nil
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+call := func(method, path, body string) (int, string, http.Header) {
+req := httptest.NewRequest(method, "http://api.test"+path, strings.NewReader(body))
+rec := httptest.NewRecorder()
+mux.ServeHTTP(rec, req)
+return rec.Code, rec.Body.String(), rec.Header()
+}
+code, body, hdr := call("GET", "/todos", "")
+code == 200
+strings.TrimSpace(body) == "[]"
+hdr.Get("Access-Control-Allow-Origin") == "*"
+code, _, hdr = call("OPTIONS", "/todos/1", "")
+code == 204
+hdr.Get("Access-Control-Allow-Methods") != ""
+code, body, _ = call("POST", "/todos", "{\"title\":\"walk the dog\",\"order\":5}")
+code == 201
+J.str(body, "url") == "http://api.test/todos/1"
+J.int(body, "order") == 5
+J.bool(body, "completed") == false
+code, body, _ = call("PATCH", "/todos/1", "{\"completed\":true}")
+code == 200
+J.bool(body, "completed") == true
+J.str(body, "title") == "walk the dog"
+J.int(body, "order") == 5
+code, _, _ = call("POST", "/todos", "{}")
+code == 422
+code, _, _ = call("GET", "/todos/99", "")
+code == 404
+code, _, _ = call("DELETE", "/todos/1", "")
+code == 204
+code, body, _ = call("GET", "/todos", "")
+strings.TrimSpace(body) == "[]"
+}

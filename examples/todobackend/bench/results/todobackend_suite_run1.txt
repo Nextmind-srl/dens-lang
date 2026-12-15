@@ -1,0 +1,17 @@
+passes=16 failures=0
+PASS the api root responds to a GET (i.e. the server is up and accessible, CORS headers are set up)
+PASS the api root responds to a POST with the todo which was posted to it
+PASS the api root responds successfully to a DELETE
+PASS after a DELETE the api root responds to a GET with a JSON representation of an empty array
+PASS adds a new todo to the list of todos at the root url
+PASS sets up a new todo as initially not completed
+PASS each new todo has a url
+PASS each new todo has a url, which returns a todo
+PASS can navigate from a list of todos to an individual todo via urls
+PASS can change the todo's title by PATCHing to the todo's url
+PASS can change the todo's completedness by PATCHing to the todo's url
+PASS changes to a todo are persisted and show up when re-fetching the todo
+PASS can delete a todo making a DELETE request to the todo's url
+PASS can create a todo with an order field
+PASS can PATCH a todo to change its order
+PASS remembers changes to a todo's order

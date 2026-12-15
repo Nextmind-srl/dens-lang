@@ -1,0 +1,12 @@
+M main
+
+F main(){
+port, path := os.Getenv("PORT"), os.Getenv("DB_PATH")
+port = ? port == "" => "8080"
+path = ? path == "" => "todos.db"
+openDB(path) !! e => log.Fatal(e)
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+fmt.Println("todo-backend (dens + sqlite) listening on :" + port)
+log.Fatal(http.ListenAndServe(":"+port, mux))
+}

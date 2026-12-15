@@ -6,14 +6,14 @@ HTTP * [lock]          // options applied to every route of the module
 ```
 Generates `RegisterRoutes(mux *http.ServeMux)`. A server: `M main` + `F main(){ mux := http.NewServeMux()` / `RegisterRoutes(mux)` / `log.Fatal(http.ListenAndServe(":"+port, mux)) }`.
 - Handler: `F h(ctx:ReqCtx)->?any` (also `()`, `(body:T)`, `(ctx:ReqCtx, body:T)`; return `R` or `?R`). The result is written as JSON.
-- `ReqCtx`: `UserId`, `Role`, `TenantId`, `Body` are strings; `Params`, `Query`, `Headers` are `map[string]string` (`ctx.Params["id"]`, `ctx.Query["limit"]`). `ctx.QueryAll` is `map[string][]string` with every value of a repeated parameter (`?tags=a&tags=b`). `ctx.Out` is a `map[string]string` of response headers: `ctx.Out["Allow"] = "GET, HEAD"` is sent with the success AND the error response (`FAIL ... 405 "..."`).
+- `ReqCtx`: `UserId`, `Role`, `TenantId`, `Body` are strings; `Params`, `Query`, `Headers` are `map[string]string` (`ctx.Params["id"]`, `ctx.Query["limit"]`). `ctx.Headers["Host"]` is the request host (`localhost:8080`), for building absolute URLs. `ctx.QueryAll` is `map[string][]string` with every value of a repeated parameter (`?tags=a&tags=b`). `ctx.Out` is a `map[string]string` of response headers: `ctx.Out["Allow"] = "GET, HEAD"` is sent with the success AND the error response (`FAIL ... 405 "..."`).
 - `[auth=*]`: needs `Authorization: Bearer <t>` or `Token <t>` (any valid token, any role), else 401; `[auth=Admin,Editor]` checks the role (403). Without `[auth]` a valid token still fills `ctx.UserId` (optional auth).
   `AUTH.sign(uid, role, tenant, "")` makes a token (`uid` is a STRING); `AUTH.setSecret(s)`; optional hook `AuthCheck = fn` (`fn(ctx:ReqCtx)->?`).
 - `[status=201]` success code; `[status=204]` sends no body. `[lock]` = one RW lock for all routes (GET read, others write): use it with module `VAR` state.
 - Errors: `FAIL cond 404 "article: not found"` (also 401/403/409/422; computed text: `FAIL cond 422 => k + ": can't be blank"`).
   Default body `{"error": msg}`; change it with `HTTPErrorBody = fn` (`fn(status:i,msg:s)->any`) inside `F init(){ }`.
 - JSON input/output with `J`: `in := J.sub(ctx.Body, "user")`, `J.str(in, "name")`, `J.str(in, "bio", u.Bio)` (default when the key is ABSENT),
-  `J.strs(in, "tags")` (never nil), `J.int`, `J.bool`, `J.present(in, "k")` (key exists, even null), `J.has` (non-null), `J.path(raw, "a.0.b")`,
+  `J.strs(in, "tags")` (never nil), `J.int`, `J.float`, `J.bool` (same optional default: `J.int(in, "order", t.Order)` keeps `t.Order` when the key is absent), `J.present(in, "k")` (key exists, even null), `J.has` (non-null), `J.path(raw, "a.0.b")`,
   `J.obj("k", v, ...)` builds a map, `J.encode(v)`.
 
 ```text

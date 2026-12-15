@@ -1,0 +1,169 @@
+M main
+
+HTTP * [lock]
+HTTP POST /api/auth/token issueToken
+HTTP POST /api/products createProduct [auth=*] [status=201]
+HTTP GET /api/products listProducts
+HTTP GET /api/products/:id getProduct
+HTTP POST /api/orders createOrder [auth=*] [status=201]
+HTTP GET /api/orders listOrders [auth=*]
+HTTP GET /api/orders/:id getOrder [auth=*]
+HTTP POST /api/orders/:id/pay payOrder [auth=*]
+HTTP POST /api/orders/:id/ship shipOrder [auth=*]
+HTTP POST /api/orders/:id/deliver deliverOrder [auth=*]
+HTTP POST /api/orders/:id/cancel cancelOrder [auth=*]
+HTTP POST /api/orders/:id/refund refundOrder [auth=*]
+HTTP GET /api/reports/summary reportSummary [auth=*]
+
+F parseId(ctx:ReqCtx)->?i{
+id, err := strconv.Atoi(ctx.Params["id"])
+FAIL err != nil || id < 1 || id > 1000000 400 "id: must be an integer in 1..1000000"
+R id
+}
+
+F parseNote(raw:s)->?s{
+R strings.TrimSpace(raw) == "" => ""
+var in NoteIn
+decodeJSON(raw, &in)!
+FAIL J.present(raw, "note") && !J.has(raw, "note") 400 "note: must be a string"
+FAIL len(in.Note) > 200 400 "note: max 200 chars"
+R in.Note
+}
+
+F issueToken(ctx:ReqCtx)->?any{
+var in TokenIn
+decodeJSON(ctx.Body, &in)!
+FAIL in.Validate() != nil || !noSpace(in.Username, 64) 422 "username: required without whitespace (max 64)"
+R J.obj("token", AUTH.sign(in.Username, "USER", "", ""))
+}
+
+F createProduct(ctx:ReqCtx)->?any{
+var in ProductIn
+decodeJSON(ctx.Body, &in)!
+FAIL !J.has(ctx.Body, "stock") 422 "stock: required integer"
+err := in.Validate()
+FAIL err != nil 422 => err.Error()
+FAIL !noSpace(in.Sku, 64) 422 "sku: no whitespace, max 64 chars"
+FAIL strings.TrimSpace(in.Name) == "" || len(in.Name) > 120 422 "name: required, max 120 chars"
+p := Product{Sku: in.Sku, Name: in.Name, PriceCents: in.PriceCents, Stock: in.Stock}
+saved := SaveProduct(p)!
+R saved
+}
+
+F listProducts(ctx:ReqCtx)->?any{
+ps := ListProduct("ORDER BY id ASC")!
+R ? ps == nil => []Product{} | _ => ps
+}
+
+F getProduct(ctx:ReqCtx)->?any{
+id := parseId(ctx)!
+p, err := GetProduct(id)
+FAIL err != nil 404 "product: not found"
+R p
+}
+
+// Atomically validates stock, decrements product inventory, creates the order, and writes the audit event.
+F createOrder(ctx:ReqCtx)->?any{
+var in OrderIn
+decodeJSON(ctx.Body, &in)!
+err := in.Validate()
+FAIL err != nil || len(in.CustomerEmail) > 120 422 "order: invalid fields"
+p, pErr := GetProduct(in.ProductId)
+FAIL pErr != nil 404 "product: not found"
+FAIL p.Stock < in.Quantity 409 "product: insufficient stock"
+var created Order
+TX in db {
+p.Stock = p.Stock - in.Quantity
+_ = SaveProductTx(tx, p)!
+o := Order{CustomerEmail: in.CustomerEmail, ProductId: p.Id, Quantity: in.Quantity, TotalCents: p.PriceCents * in.Quantity, Status: Pending}
+created = SaveOrderTx(tx, o)!
+_ = SaveOrderEventTx(tx, OrderEvent{OrderId: created.Id, FromStatus: "", ToStatus: string(Pending), Note: "order created by " + ctx.UserId})!
+}
+R created
+}
+
+F listOrders(ctx:ReqCtx)->?any{
+st := ctx.Query["status"]
+_, hasSt := ctx.QueryAll["status"]
+FAIL hasSt && !OrderStatus(st).Valid() 400 "status: invalid order status"
+all := ListOrder("ORDER BY id ASC")!
+filtered := all | ?(st == "" || .status == OrderStatus(st))
+R ? filtered == nil => []Order{} | _ => filtered
+}
+
+F getOrder(ctx:ReqCtx)->?any{
+id := parseId(ctx)!
+o, err := GetOrder(id)
+FAIL err != nil 404 "order: not found"
+evs := eventsForOrder(id)!
+evs = ? evs == nil => []OrderEvent{}
+R J.obj("order", o, "events", evs)
+}
+
+// Shared transactional FSM transition: validates OrderStatus.CanTransition, optionally restores stock, saves order + audit event.
+F transitionOrder(id:i,target:OrderStatus,payRef:s,trackCode:s,note:s,restoreStock:b)->?Order{
+o, err := GetOrder(id)
+FAIL err != nil 404 "order: not found"
+trErr := o.Status.CanTransition(target)
+FAIL trErr != nil 409 => trErr.Error()
+var prod Product
+if restoreStock {
+prod = GetProduct(o.ProductId)!
+}
+from := string(o.Status)
+o.Status = target
+if payRef != "" { o.PaymentRef = payRef }
+if trackCode != "" { o.TrackingCode = trackCode }
+var updated Order
+TX in db {
+if restoreStock {
+prod.Stock = prod.Stock + o.Quantity
+_ = SaveProductTx(tx, prod)!
+}
+updated = SaveOrderTx(tx, o)!
+_ = SaveOrderEventTx(tx, OrderEvent{OrderId: updated.Id, FromStatus: from, ToStatus: string(target), Note: note})!
+}
+R updated
+}
+
+F payOrder(ctx:ReqCtx)->?any{
+id := parseId(ctx)!
+var in PayIn
+decodeJSON(ctx.Body, &in)!
+FAIL in.Validate() != nil || !noSpace(in.PaymentRef, 64) 422 "payment_ref: required without whitespace (max 64)"
+R transitionOrder(id, Paid, in.PaymentRef, "", "paid: " + in.PaymentRef, false)!
+}
+
+F shipOrder(ctx:ReqCtx)->?any{
+id := parseId(ctx)!
+var in ShipIn
+decodeJSON(ctx.Body, &in)!
+FAIL in.Validate() != nil || !noSpace(in.TrackingCode, 64) 422 "tracking_code: required without whitespace (max 64)"
+R transitionOrder(id, Shipped, "", in.TrackingCode, "shipped: " + in.TrackingCode, false)!
+}
+
+F deliverOrder(ctx:ReqCtx)->?any{
+id := parseId(ctx)!
+note := parseNote(ctx.Body)!
+R transitionOrder(id, Delivered, "", "", note, false)!
+}
+
+F cancelOrder(ctx:ReqCtx)->?any{
+id := parseId(ctx)!
+note := parseNote(ctx.Body)!
+R transitionOrder(id, Cancelled, "", "", note, true)!
+}
+
+F refundOrder(ctx:ReqCtx)->?any{
+id := parseId(ctx)!
+note := parseNote(ctx.Body)!
+R transitionOrder(id, Refunded, "", "", note, true)!
+}
+
+F reportSummary(ctx:ReqCtx)->?any{
+rows := revenueByStatus()!
+rows = ? rows == nil => []OrderSummary{}
+totalOrders := rows | @(.count) | sum(i)
+totalCents := rows | @(.total_cents) | sum(i)
+R J.obj("by_status", rows, "total_orders", totalOrders, "total_cents", totalCents)
+}

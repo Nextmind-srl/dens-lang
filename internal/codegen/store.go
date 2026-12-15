@@ -57,11 +57,12 @@ func emitStores(out *bytes.Buffer, f *parser.File, typeSet map[string]*parser.Ty
 
 		for _, fd := range td.Fields {
 			col := fd.Name
+			qc := sqlIdent(col) // quoted only when the name is an SQL reserved word (e.g. "order")
 			gt, _ := goType(fd.Type)
 			if fd.Type == "enum" {
 				gt = "string"
 			}
-			allCols = append(allCols, col)
+			allCols = append(allCols, qc)
 			if col == "id" && (gt == "int" || gt == "int64") {
 				hasID = true
 				if isPG {
@@ -71,27 +72,27 @@ func emitStores(out *bytes.Buffer, f *parser.File, typeSet map[string]*parser.Ty
 				}
 				continue
 			}
-			nonPKCols = append(nonPKCols, col)
+			nonPKCols = append(nonPKCols, qc)
 			nonPKPlaceholders = append(nonPKPlaceholders, ph(len(nonPKCols)))
-			nonPKSet = append(nonPKSet, fmt.Sprintf("%s=%s", col, ph(len(nonPKCols))))
+			nonPKSet = append(nonPKSet, fmt.Sprintf("%s=%s", qc, ph(len(nonPKCols))))
 			var def string
 			switch {
 			case gt == "int64":
 				if isPG {
-					def = col + " BIGINT NOT NULL DEFAULT 0"
+					def = qc + " BIGINT NOT NULL DEFAULT 0"
 				} else {
-					def = col + " INTEGER NOT NULL DEFAULT 0"
+					def = qc + " INTEGER NOT NULL DEFAULT 0"
 				}
 			case gt == "int" || gt == "bool":
-				def = col + " INTEGER NOT NULL DEFAULT 0"
+				def = qc + " INTEGER NOT NULL DEFAULT 0"
 			case gt == "float64":
 				if isPG {
-					def = col + " DOUBLE PRECISION NOT NULL DEFAULT 0"
+					def = qc + " DOUBLE PRECISION NOT NULL DEFAULT 0"
 				} else {
-					def = col + " REAL NOT NULL DEFAULT 0"
+					def = qc + " REAL NOT NULL DEFAULT 0"
 				}
 			default:
-				def = col + " TEXT NOT NULL DEFAULT ''"
+				def = qc + " TEXT NOT NULL DEFAULT ''"
 			}
 			colDefs = append(colDefs, def)
 			alterCols = append(alterCols, def)
@@ -402,4 +403,22 @@ func scanParts(td *parser.TypeDecl, fsmSet map[string]bool, imports map[string]s
 		}
 	}
 	return
+}
+
+// sqlReserved lists SQL words that cannot be used as bare column names in SQLite/Postgres/MySQL.
+var sqlReserved = map[string]bool{"order": true, "group": true, "user": true, "select": true, "from": true, "where": true,
+	"table": true, "index": true, "limit": true, "offset": true, "key": true, "values": true, "default": true, "check": true,
+	"primary": true, "references": true, "constraint": true, "desc": true, "asc": true, "by": true, "in": true, "is": true,
+	"like": true, "not": true, "null": true, "or": true, "and": true, "join": true, "left": true, "right": true, "union": true,
+	"update": true, "delete": true, "insert": true, "into": true, "set": true, "to": true, "end": true, "case": true,
+	"when": true, "then": true, "else": true, "all": true, "as": true, "create": true, "drop": true, "alter": true,
+	"column": true, "unique": true, "having": true, "distinct": true, "exists": true, "between": true, "with": true}
+
+// sqlIdent quotes a column name only when it is a reserved word, so existing unquoted names keep their behaviour
+// (Postgres folds unquoted identifiers to lowercase; quoting every name would break hand-written WHERE clauses).
+func sqlIdent(name string) string {
+	if sqlReserved[strings.ToLower(name)] {
+		return "\"" + name + "\""
+	}
+	return name
 }

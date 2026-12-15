@@ -367,7 +367,10 @@ func (j _densJSON) str(raw, dotPath string, def ...string) string {
 	return fmt.Sprint(v)
 }
 
-func (j _densJSON) int(raw, dotPath string) int {
+func (j _densJSON) int(raw, dotPath string, def ...int) int {
+	if len(def) > 0 && !j.present(raw, dotPath) {
+		return def[0]
+	}
 	v := j.path(raw, dotPath)
 	switch n := v.(type) {
 	case float64:
@@ -381,7 +384,10 @@ func (j _densJSON) int(raw, dotPath string) int {
 	return 0
 }
 
-func (j _densJSON) float(raw, dotPath string) float64 {
+func (j _densJSON) float(raw, dotPath string, def ...float64) float64 {
+	if len(def) > 0 && !j.present(raw, dotPath) {
+		return def[0]
+	}
 	v := j.path(raw, dotPath)
 	switch n := v.(type) {
 	case float64:
@@ -395,7 +401,10 @@ func (j _densJSON) float(raw, dotPath string) float64 {
 	return 0
 }
 
-func (j _densJSON) bool(raw, dotPath string) bool {
+func (j _densJSON) bool(raw, dotPath string, def ...bool) bool {
+	if len(def) > 0 && !j.present(raw, dotPath) {
+		return def[0]
+	}
 	if b, ok := j.path(raw, dotPath).(bool); ok {
 		return b
 	}

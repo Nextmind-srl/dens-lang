@@ -1,0 +1,61 @@
+M main
+// Order & Payment Fulfillment API in Dens: T[...], FSM, STORE, TX, QUERY, HTTP [auth=*] [lock].
+I database/sql
+USE _ "modernc.org/sqlite"
+
+FSM OrderStatus(Pending->Paid|Cancelled,Paid->Shipped|Refunded,Shipped->Delivered,Delivered,Cancelled,Refunded) err="CONFLICT"
+
+T Product(id:i,sku:s[nonempty],name:s[nonempty],price_cents:i[>0],stock:i[0..1000000])
+T Order(id:i,customer_email:s[email],product_id:i[>0],quantity:i[1..1000],total_cents:i[>0],status:OrderStatus,payment_ref:s,tracking_code:s)
+T OrderEvent(id:i,order_id:i[>0],from_status:s,to_status:s[nonempty],note:s)
+T OrderSummary(status:s,count:i,total_cents:i)
+
+T TokenIn(username:s[nonempty])
+T ProductIn(sku:s[nonempty],name:s[nonempty],price_cents:i[1..100000000],stock:i[0..1000000])
+T OrderIn(customer_email:s[email],product_id:i[1..1000000],quantity:i[1..1000])
+T PayIn(payment_ref:s[nonempty])
+T ShipIn(tracking_code:s[nonempty])
+T NoteIn(note:s)
+
+VAR db:*sql.DB
+
+STORE Product in db as "products"
+STORE Order in db as "orders"
+STORE OrderEvent in db as "order_events"
+
+QUERY revenueByStatus()->[]OrderSummary in db "SELECT status, COUNT(*), COALESCE(SUM(total_cents), 0) FROM orders GROUP BY status ORDER BY status"
+QUERY eventsForOrder(oid:i)->[]OrderEvent in db "SELECT id, order_id, from_status, to_status, note FROM order_events WHERE order_id = :oid ORDER BY id"
+
+F init(){
+sec := os.Getenv("JWT_SECRET")
+sec = ? sec == "" => "dev-secret"
+AUTH.setSecret(sec)
+}
+
+F openDB(path:s)->?{
+dsn := ? path == ":memory:" => "file::memory:?cache=shared" | _ => path + "?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+d := sql.Open("sqlite", dsn)!
+d.SetMaxOpenConns(1)
+db = d
+InitProductTable()!
+InitOrderTable()!
+InitOrderEventTable()!
+R nil
+}
+
+// strict JSON decoder: rejects malformed JSON, wrong types, unknown fields, and trailing tokens
+F decodeJSON(raw:s,dst:any)->?{
+s := strings.TrimSpace(raw)
+isObj := strings.HasPrefix(s, "{")
+FAIL !isObj 400 "body: must be a JSON object"
+dec := json.NewDecoder(strings.NewReader(s))
+dec.DisallowUnknownFields()
+FAIL dec.Decode(dst) != nil 400 "body: invalid JSON"
+var extra any
+FAIL dec.Decode(&extra) != io.EOF 400 "body: trailing data"
+R nil
+}
+
+F noSpace(v:s,maxLen:i)->b{
+R len(v) > 0 && len(v) <= maxLen && !strings.ContainsAny(v, " \t\n\r\v\f")
+}

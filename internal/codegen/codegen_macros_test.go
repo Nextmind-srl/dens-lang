@@ -939,3 +939,51 @@ rec.Header().Get("Allow") == "GET, DELETE"
 `
 	transpileAndGoTest(t, src, "hdrs")
 }
+
+// v0.9.5 (found writing examples/todobackend): ctx.Headers["Host"], optional defaults for J.int/J.float/J.bool,
+// and STORE quotes column names that are SQL reserved words (a field called `order`).
+func TestV095HostJDefaultsReservedColumn(t *testing.T) {
+	src := `M hx
+I net/http/httptest
+HTTP G /h hello
+F hello(ctx:ReqCtx)->any{
+R J.obj("host", ctx.Headers["Host"], "n", J.int(ctx.Body, "n", 7), "f", J.float(ctx.Body, "f", 1.5), "b", J.bool(ctx.Body, "b", true))
+}
+TEST hx{
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+rec := httptest.NewRecorder()
+req := httptest.NewRequest("GET", "http://example.test:8080/h", strings.NewReader("{\"n\":0,\"b\":false}"))
+mux.ServeHTTP(rec, req)
+J.str(rec.Body.String(), "host") == "example.test:8080"
+J.int(rec.Body.String(), "n") == 0
+J.bool(rec.Body.String(), "b") == false
+J.float(rec.Body.String(), "f") == 1.5
+rec = httptest.NewRecorder()
+mux.ServeHTTP(rec, httptest.NewRequest("GET", "/h", strings.NewReader("{}")))
+J.int(rec.Body.String(), "n") == 7
+J.bool(rec.Body.String(), "b") == true
+}
+`
+	transpileAndGoTest(t, src, "hx")
+	st := `M rx
+I database/sql
+T Item(id:i,title:s,order:i)
+VAR db:*sql.DB
+STORE Item in db as "items"
+`
+	ast, err := parser.Parse(st, "rx.dens")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := codegen.Generate(ast)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.GoSource, `\"order\" INTEGER NOT NULL DEFAULT 0`) || !strings.Contains(out.GoSource, `\"order\"=?`) {
+		t.Fatalf("STORE did not quote the reserved column name")
+	}
+	if strings.Contains(out.GoSource, "title TEXT") == false {
+		t.Fatalf("STORE must leave ordinary column names unquoted")
+	}
+}

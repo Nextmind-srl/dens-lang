@@ -1,0 +1,53 @@
+﻿Schemathesis v4.36.1
+━━━━━━━━━━━━━━━━━━━━
+
+ ✅  Loaded specification from
+ C:\altro-sviluppo\dens-lang\examples\order_fulfillment\openapi.yaml (in
+ 0.50s)
+
+     Base URL:         http://127.0.0.1:8085
+     Specification:    Open API 3.0.3
+     Operations:       13 selected / 13 total
+
+ ✅  API capabilities:
+
+     Supports NULL byte in headers:                            ✘
+     Accepts backslash and control characters in URL paths:    ✓
+
+ ⏭   Examples (in 0.02s)
+
+     ⏭  13 skipped
+
+ ✅  Coverage (in 1.84s)
+
+     ✅ 13 passed
+
+ ✅  Fuzzing (in 2.52s)
+
+     ✅ 13 passed
+
+ ✅  Stateful (in 9.00s)
+
+     Scenarios:    281
+     API Links:    36 covered / 55 selected / 55 total (55 inferred)
+
+     ✅ 281 passed
+
+=================================== SUMMARY ====================================
+
+API Operations:
+  Selected: 13/13
+  Tested: 13
+
+Test Phases:
+  ⏭  Examples
+  ✅ Coverage
+  ✅ Fuzzing
+  ✅ Stateful
+
+Test cases:
+  2154 generated, 2154 passed
+
+Seed: 2
+
+========================== No issues found in 13.49s ===========================

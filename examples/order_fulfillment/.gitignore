@@ -1,0 +1,8 @@
+.dens_build/
+.schemathesis/
+.hypothesis/
+*.db
+*.db-wal
+*.db-shm
+go_ref/order_fulfillment_go
+go_ref/order_fulfillment_go.exe

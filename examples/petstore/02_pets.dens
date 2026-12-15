@@ -133,7 +133,7 @@ F inventory(ctx:ReqCtx)->any{
 out := map[string]int{}
 for _, p := range pets {
 st, ok := p["status"].(string)
-out[st] = ? ok => out[st] + 1 | _ => out[st]
+if ok { out[st]++ }
 }
 R out
 }

@@ -1,0 +1,15 @@
+M main
+
+F main(){
+dbPath := os.Getenv("DB_PATH")
+dbPath = ? dbPath == "" => ":memory:"
+if err := openDB(dbPath); err != nil {
+log.Fatal(err)
+}
+port := os.Getenv("PORT")
+port = ? port == "" => "8085"
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+fmt.Println("order_fulfillment (dens) listening on :" + port)
+log.Fatal(http.ListenAndServe(":"+port, mux))
+}
