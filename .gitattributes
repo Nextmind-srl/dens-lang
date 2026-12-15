@@ -1,3 +1,8 @@
 * text=auto
 *.bat text eol=crlf
 *.sh text eol=lf
+
+# Keep GitHub language statistics focused on the transpiler (Go): do not count benchmark data/scripts and training scripts.
+benchmarks/** linguist-vendored
+training/** linguist-vendored
+scripts/** linguist-vendored
