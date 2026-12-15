@@ -2367,6 +2367,25 @@ func findOpOutsideStrings(s, op string) int {
 	return -1
 }
 
+// usesPkgPrefix reports whether code references package prefix ("rsa.") as a whole word, not as the tail of a longer name.
+func usesPkgPrefix(code, prefix string) bool {
+	for i := strings.Index(code, prefix); i >= 0; {
+		if i == 0 || !(isWordByte(code[i-1]) || code[i-1] == '.') {
+			return true
+		}
+		j := strings.Index(code[i+1:], prefix)
+		if j < 0 {
+			return false
+		}
+		i += 1 + j
+	}
+	return false
+}
+
+func isWordByte(c byte) bool {
+	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
 func emitTests(f *parser.File) (string, error) {
 	var body bytes.Buffer
 	testImps := map[string]bool{"testing": true}
@@ -2389,6 +2408,23 @@ func emitTests(f *parser.File) (string, error) {
 		"sync.":     "sync",
 		"atomic.":   "sync/atomic",
 		"unicode.":  "unicode",
+		"url.":      "net/url",
+		"base64.":   "encoding/base64",
+		"sha256.":   "crypto/sha256",
+		"hex.":      "encoding/hex",
+		"slices.":   "slices",
+	}
+	// packages the file imports explicitly (`I crypto/rsa`) are available to its tests too, when a test uses them
+	explicitPkg := map[string]string{}
+	for _, imp := range f.Imports {
+		if imp.Alias == "_" {
+			continue
+		}
+		name := imp.Alias
+		if name == "" {
+			name = imp.Path[strings.LastIndex(imp.Path, "/")+1:]
+		}
+		explicitPkg[name+"."] = imp.Path
 	}
 	for _, ts := range f.Tests {
 		emitLineDirFile(&body, ts.SourceFile, ts.StartLine)
@@ -2399,8 +2435,13 @@ func emitTests(f *parser.File) (string, error) {
 				emitLineDirFile(&body, ts.SourceFile, c.Line)
 			}
 			lnCode := stripStringLits(ln)
+			for prefix, pkg := range explicitPkg {
+				if usesPkgPrefix(lnCode, prefix) {
+					testImps[pkg] = true
+				}
+			}
 			for prefix, pkg := range autoPkg {
-				if strings.Contains(lnCode, prefix) {
+				if _, explicit := explicitPkg[prefix]; !explicit && usesPkgPrefix(lnCode, prefix) {
 					testImps[pkg] = true
 				}
 			}

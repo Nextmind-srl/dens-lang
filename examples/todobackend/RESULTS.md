@@ -24,7 +24,7 @@ They were found in this order, each at build or first run:
 | 2 | build | `J.int` and `J.bool` had no default for a missing key (only `J.str` had), so a `PATCH` could not keep the old value | optional default for `J.int`, `J.float`, `J.bool` (same rule as `J.str`: used only when the key is absent) |
 | 3 | first run | `SQL logic error: near "order"`: `STORE` did not quote column names and `order` is an SQL reserved word | `STORE` quotes a column only when its name is a reserved word (other names are untouched, so hand-written `WHERE` clauses keep working, also on Postgres) |
 
-Each one has a regression test (`TestV095HostJDefaultsReservedColumn`). Codegen tests are now 28. The CORS side needed
+Each one has a regression test (`TestV095HostJDefaultsReservedColumn`). Codegen tests are now 30. The CORS side needed
 nothing new: it is the `ctx.Out` and `HTTP OPTIONS` added for the Petstore example.
 
 ## Size

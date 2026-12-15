@@ -27,6 +27,7 @@ var (
 	reHTTP         = regexp.MustCompile(`^HTTP\s+(G|P|U|D|GET|POST|PUT|DELETE|PATCH|OPTIONS)\s+(\S+)\s+(\w+)(?:\s+(.*))?$`)
 	reHTTPDefaults = regexp.MustCompile(`^HTTP\s+\*\s+(.+)$`)
 	reHTTPBrk      = regexp.MustCompile(`\[(\w+)(?:=([^\]]+))?\]`)
+	reHTTPAsBrk    = regexp.MustCompile(`\[as\s+([^\]\s]+)\]`)
 	reTest         = regexp.MustCompile(`^TEST\s+(\w+)\s*\{(.*)$`)
 	reApp          = regexp.MustCompile(`^APP\s+"([^"]+)"\s*(.*)$`)
 	reCRUD         = regexp.MustCompile(`^CRUD\s+(\S+)\s+(\w+)\s+\[([^\]]+)\](?:\s+(.*))?$`)
@@ -353,6 +354,9 @@ func Parse(src, fileName string) (*File, error) {
 			restNoBrk := strings.TrimSpace(reHTTPBrk.ReplaceAllString(rest, ""))
 			if strings.HasPrefix(restNoBrk, "as ") {
 				hd.ContentType = strings.TrimSpace(strings.TrimPrefix(restNoBrk, "as "))
+			}
+			if am := reHTTPAsBrk.FindStringSubmatch(rest); am != nil { // documented form: [as text/html]
+				hd.ContentType = am[1]
 			}
 			f.HTTPRtes = append(f.HTTPRtes, hd)
 			i++

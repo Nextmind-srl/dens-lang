@@ -1,0 +1,99 @@
+M main
+
+HTTP GET / home [as text/html]
+HTTP GET /login login [status=302]
+HTTP GET /auth/callback callback [status=302]
+HTTP GET /me me
+HTTP GET /logout logout [status=302]
+
+F home()->any{
+R "<!doctype html><meta charset=utf-8><title>Dens + Google</title><h1>Dens + Google</h1><p><a href=\"/login\">Sign in with Google</a> &middot; <a href=\"/me\">/me</a> &middot; <a href=\"/logout\">log out</a></p>"
+}
+
+F cookieFlags(maxAge:i)->s{
+f := "; Path=/; HttpOnly; SameSite=Lax; Max-Age=" + strconv.Itoa(maxAge)
+R ? strings.HasPrefix(baseURL, "https://") => f + "; Secure" | _ => f
+}
+
+F sidFrom(ctx:ReqCtx)->s{
+for _, c := range strings.Split(ctx.Headers["Cookie"], ";") {
+k, v, ok := strings.Cut(strings.TrimSpace(c), "=")
+if ok && k == "sid" {
+R v
+}
+}
+R ""
+}
+
+F login(ctx:ReqCtx)->?any{
+FAIL clientID == "" 500 "GOOGLE_CLIENT_ID is not set"
+state, nonce, verifier := randToken(16), randToken(16), randToken(32)
+sum := sha256.Sum256([]byte(verifier))
+now := time.Now().Unix()
+mu.Lock()
+for s, p := range pending {
+if p.Exp < now {
+delete(pending, s)
+}
+}
+pending[state] = &Pending{Verifier: verifier, Nonce: nonce, Exp: now + 600}
+mu.Unlock()
+q := url.Values{}
+q.Set("client_id", clientID)
+q.Set("redirect_uri", baseURL+"/auth/callback")
+q.Set("response_type", "code")
+q.Set("scope", "openid email profile")
+q.Set("state", state)
+q.Set("nonce", nonce)
+q.Set("code_challenge", base64.RawURLEncoding.EncodeToString(sum[:]))
+q.Set("code_challenge_method", "S256")
+ctx.Out["Location"] = authURL + "?" + q.Encode()
+R nil
+}
+
+F callback(ctx:ReqCtx)->?any{
+FAIL ctx.Query["error"] != "" 401 => "google: " + ctx.Query["error"]
+state := ctx.Query["state"]
+mu.Lock()
+p := pending[state]
+delete(pending, state)
+mu.Unlock()
+FAIL p == nil || p.Exp < time.Now().Unix() 400 "state: invalid or expired"
+FAIL ctx.Query["code"] == "" 400 "code: missing"
+form := url.Values{}
+form.Set("grant_type", "authorization_code")
+form.Set("code", ctx.Query["code"])
+form.Set("redirect_uri", baseURL+"/auth/callback")
+form.Set("client_id", clientID)
+form.Set("client_secret", clientSecret)
+form.Set("code_verifier", p.Verifier)
+resp, err := NET.post(tokenURL, form.Encode(), NET.hdr("Content-Type", "application/x-www-form-urlencoded", "Accept", "application/json"), 15)
+FAIL err != nil 502 "token endpoint: the code exchange failed"
+idt := J.str(resp.Body, "id_token")
+FAIL idt == "" 502 "token endpoint: no id_token in the response"
+s := verifyIdToken(idt, p.Nonce)!
+sid := randToken(24)
+mu.Lock()
+sessions[sid] = &s
+mu.Unlock()
+ctx.Out["Set-Cookie"] = "sid=" + sid + cookieFlags(3600)
+ctx.Out["Location"] = "/me"
+R nil
+}
+
+F me(ctx:ReqCtx)->?any{
+mu.Lock()
+s := sessions[sidFrom(ctx)]
+mu.Unlock()
+FAIL s == nil || s.Exp < time.Now().Unix() 401 "not signed in"
+R J.obj("email", s.Email, "name", s.Name, "picture", s.Picture, "sub", s.Sub)
+}
+
+F logout(ctx:ReqCtx)->?any{
+mu.Lock()
+delete(sessions, sidFrom(ctx))
+mu.Unlock()
+ctx.Out["Set-Cookie"] = "sid=" + cookieFlags(0)
+ctx.Out["Location"] = "/"
+R nil
+}

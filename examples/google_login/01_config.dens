@@ -1,0 +1,51 @@
+M main
+// "Sign in with Google" (OpenID Connect, authorization code + PKCE) as a Dens microapp.
+// Secrets come only from the environment: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET (never stored in a file).
+I crypto/rand
+I crypto/rsa
+I crypto/sha256
+I crypto
+I encoding/base64
+I math/big
+I net/url
+I sync
+
+T Session(email:s,name:s,picture:s,sub:s,exp:i64)
+T Pending(verifier:s,nonce:s,exp:i64)
+T Jwk(kid:s,kty:s,n:s,e:s)
+T Jwks(keys:[]Jwk)
+
+VAR clientID:s
+VAR clientSecret:s
+VAR baseURL:s
+VAR authURL:s
+VAR tokenURL:s
+VAR jwksURL:s
+VAR issuers:[]string
+VAR mu:sync.Mutex
+VAR pending:map[string]*Pending=map[string]*Pending{}
+VAR sessions:map[string]*Session=map[string]*Session{}
+VAR jwkCache:[]Jwk
+VAR jwkAt:i64
+
+F envOr(name:s, def:s)->s{
+v := os.Getenv(name)
+R ? v == "" => def | _ => v
+}
+
+// every endpoint can be pointed at a test double; the defaults are Google's
+F configure(){
+clientID = os.Getenv("GOOGLE_CLIENT_ID")
+clientSecret = os.Getenv("GOOGLE_CLIENT_SECRET")
+baseURL = strings.TrimRight(envOr("BASE_URL", "http://localhost:"+envOr("PORT", "8080")), "/")
+authURL = envOr("OIDC_AUTH_URL", "https://accounts.google.com/o/oauth2/v2/auth")
+tokenURL = envOr("OIDC_TOKEN_URL", "https://oauth2.googleapis.com/token")
+jwksURL = envOr("OIDC_JWKS_URL", "https://www.googleapis.com/oauth2/v3/certs")
+issuers = strings.Split(envOr("OIDC_ISSUERS", "https://accounts.google.com,accounts.google.com"), ",")
+}
+
+F randToken(n:i)->s{
+b := make([]byte, n)
+_, _ = rand.Read(b)
+R base64.RawURLEncoding.EncodeToString(b)
+}

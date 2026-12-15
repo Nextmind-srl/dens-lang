@@ -1,0 +1,105 @@
+M main
+I net/http/httptest
+I crypto
+I crypto/rand
+I crypto/rsa
+I crypto/sha256
+I encoding/base64
+I net/url
+
+TEST oidc{
+key, _ := rsa.GenerateKey(rand.Reader, 2048)
+stranger, _ := rsa.GenerateKey(rand.Reader, 2048)
+iss := "https://accounts.google.com"
+b64 := func(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
+jwks := "{\"keys\":[{\"kid\":\"k1\",\"kty\":\"RSA\",\"n\":\"" + b64(key.N.Bytes()) + "\",\"e\":\"AQAB\"}]}"
+mint := func(signer *rsa.PrivateKey, kid, alg, aud, nonce string, exp int64, verified bool) string {
+h := b64([]byte("{\"alg\":\"" + alg + "\",\"kid\":\"" + kid + "\"}"))
+p := b64([]byte(fmt.Sprintf("{\"iss\":\"%s\",\"aud\":\"%s\",\"exp\":%d,\"nonce\":\"%s\",\"email\":\"ann@example.com\",\"email_verified\":%t,\"name\":\"Ann\",\"picture\":\"pic\",\"sub\":\"123\"}", iss, aud, exp, nonce, verified)))
+sum := sha256.Sum256([]byte(h + "." + p))
+sig, _ := rsa.SignPKCS1v15(rand.Reader, signer, crypto.SHA256, sum[:])
+return h + "." + p + "." + b64(sig)
+}
+next := ""
+challenge := ""
+verifierSeen := ""
+srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+if r.URL.Path == "/jwks" {
+w.Write([]byte(jwks))
+return
+}
+r.ParseForm()
+verifierSeen = r.PostForm.Get("code_verifier")
+if r.PostForm.Get("client_secret") != "sec" || r.PostForm.Get("grant_type") != "authorization_code" {
+w.WriteHeader(400)
+return
+}
+w.Write([]byte("{\"id_token\":\"" + next + "\"}"))
+}))
+defer srv.Close()
+clientID, clientSecret, baseURL = "cid", "sec", "http://app.test"
+authURL, tokenURL, jwksURL = "http://idp.test/auth", srv.URL+"/token", srv.URL+"/jwks"
+issuers = []string{"https://accounts.google.com", "accounts.google.com"}
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+call := func(path, cookie string) (int, string, http.Header) {
+req := httptest.NewRequest("GET", path, nil)
+if cookie != "" { req.Header.Set("Cookie", cookie) }
+rec := httptest.NewRecorder()
+mux.ServeHTTP(rec, req)
+return rec.Code, rec.Body.String(), rec.Header()
+}
+// one full login: /login, then /auth/callback with the id_token that mk builds from the nonce
+signin := func(mk func(nonce string) string) (int, http.Header) {
+code, _, hdr := call("/login", "")
+u, _ := url.Parse(hdr.Get("Location"))
+challenge = u.Query().Get("code_challenge")
+next = mk(u.Query().Get("nonce"))
+code, _, hdr = call("/auth/callback?code=abc&state="+u.Query().Get("state"), "")
+return code, hdr
+}
+good := func(nonce string) string { return mint(key, "k1", "RS256", "cid", nonce, time.Now().Unix()+3600, true) }
+
+code, _, hdr := call("/login", "")
+code == 302
+strings.HasPrefix(hdr.Get("Location"), "http://idp.test/auth?")
+strings.Contains(hdr.Get("Location"), "code_challenge_method=S256")
+code, _, _ = call("/me", "")
+code == 401
+code, hdr = signin(good)
+code == 302
+hdr.Get("Location") == "/me"
+strings.Contains(hdr.Get("Set-Cookie"), "HttpOnly")
+sum := sha256.Sum256([]byte(verifierSeen))
+b64(sum[:]) == challenge
+cookie := strings.SplitN(hdr.Get("Set-Cookie"), ";", 2)[0]
+code, body, _ := call("/me", cookie)
+code == 200
+J.str(body, "email") == "ann@example.com"
+code, _, hdr = call("/logout", cookie)
+code == 302
+code, _, _ = call("/me", cookie)
+code == 401
+code, _, _ = call("/auth/callback?code=abc&state=never-issued", "")
+code == 400
+code, hdr = signin(func(n string) string { return mint(key, "k1", "RS256", "cid", "other-nonce", time.Now().Unix()+3600, true) })
+code == 401
+code, hdr = signin(func(n string) string { return mint(key, "k1", "RS256", "someone-elses-app", n, time.Now().Unix()+3600, true) })
+code == 401
+code, hdr = signin(func(n string) string { return mint(key, "k1", "RS256", "cid", n, time.Now().Unix()-10, true) })
+code == 401
+code, hdr = signin(func(n string) string { return mint(stranger, "k1", "RS256", "cid", n, time.Now().Unix()+3600, true) })
+code == 401
+code, hdr = signin(func(n string) string { return mint(key, "nope", "RS256", "cid", n, time.Now().Unix()+3600, true) })
+code == 401
+code, hdr = signin(func(n string) string { return mint(key, "k1", "HS256", "cid", n, time.Now().Unix()+3600, true) })
+code == 401
+code, hdr = signin(func(n string) string { return mint(key, "k1", "RS256", "cid", n, time.Now().Unix()+3600, false) })
+code == 401
+iss = "https://evil.test"
+code, hdr = signin(good)
+code == 401
+iss = "https://accounts.google.com"
+code, hdr = signin(good)
+code == 302
+}

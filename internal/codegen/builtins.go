@@ -190,6 +190,11 @@ func isPkgRefUsed(cleanCode, pkg string) bool {
 // reconcileStdlibImports automatically adds missing common Go stdlib imports
 // referenced in the generated body and prunes unused stdlib imports (goimports-style),
 // leaving blank `_`, aliased, and external third-party imports untouched.
+func hasImport(imports map[string]string, path string) bool {
+	_, ok := imports[path]
+	return ok
+}
+
 func reconcileStdlibImports(code string, imports map[string]string) {
 	clean := stripStringsAndComments(code)
 	aliasedNames := map[string]bool{}
@@ -198,9 +203,16 @@ func reconcileStdlibImports(code string, imports map[string]string) {
 			aliasedNames[al] = true
 		}
 	}
+	// an explicit import already provides its package name (e.g. `I crypto/rand` provides `rand`)
+	explicitBases := map[string]bool{}
+	for impPath, al := range imports {
+		if al == "" {
+			explicitBases[impPath[strings.LastIndex(impPath, "/")+1:]] = true
+		}
+	}
 	// 1. Auto-add missing common stdlib imports
 	for pkg, impPath := range stdlibPkgMap {
-		if aliasedNames[pkg] {
+		if aliasedNames[pkg] || (explicitBases[pkg] && !hasImport(imports, impPath)) {
 			continue
 		}
 		if _, exists := imports[impPath]; !exists && isPkgRefUsed(clean, pkg) {

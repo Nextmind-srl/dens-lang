@@ -1,0 +1,10 @@
+M main
+
+F main(){
+configure()
+port := envOr("PORT", "8080")
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+fmt.Println("google login (dens) on " + baseURL + " - client id set: " + strconv.FormatBool(clientID != ""))
+log.Fatal(http.ListenAndServe(":"+port, mux))
+}

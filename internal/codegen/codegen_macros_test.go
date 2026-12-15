@@ -987,3 +987,48 @@ STORE Item in db as "items"
 		t.Fatalf("STORE must leave ordinary column names unquoted")
 	}
 }
+
+// v0.9.6 (found writing examples/google_login): an explicit `I crypto/rand` is not shadowed by the auto-import of
+// math/rand, and TEST blocks can use the packages the file imports explicitly (plus url, base64, sha256, hex).
+func TestV096ExplicitImportsAndTestImports(t *testing.T) {
+	src := `M ix
+I crypto/rand
+I crypto/rsa
+F tok()->s{
+b := make([]byte, 4)
+_, _ = rand.Read(b)
+R hex.EncodeToString(b)
+}
+TEST ix{
+len(tok()) == 8
+key, _ := rsa.GenerateKey(rand.Reader, 1024)
+key != nil
+sum := sha256.Sum256([]byte("a"))
+len(sum) == 32
+u, _ := url.Parse("http://x.test/p?q=1")
+u.Query().Get("q") == "1"
+base64.RawURLEncoding.EncodeToString([]byte("a")) == "YQ"
+}
+`
+	transpileAndGoTest(t, src, "ix")
+}
+
+// the documented form `[as text/html]` sets the content type and writes the string as is (not JSON-encoded).
+func TestV096HTTPAsBracket(t *testing.T) {
+	src := `M asx
+I net/http/httptest
+HTTP GET /page page [as text/html]
+F page()->any{
+R "<b>hi</b>"
+}
+TEST asx{
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+rec := httptest.NewRecorder()
+mux.ServeHTTP(rec, httptest.NewRequest("GET", "/page", nil))
+rec.Header().Get("Content-Type") == "text/html"
+rec.Body.String() == "<b>hi</b>"
+}
+`
+	transpileAndGoTest(t, src, "asx")
+}

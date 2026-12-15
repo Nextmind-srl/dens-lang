@@ -57,7 +57,7 @@ Dens changes made because of this example (all in `dens-lang`, with a test):
 - **`HTTP OPTIONS`** is now accepted as a route method.
 - **`dens build .`** (the current folder) named the build after `.` and produced no package: fixed, and it was also the
   command printed in the RealWorld README.
-- The codegen tests are now 28; the official RealWorld suite is still **157/157** with the new transpiler.
+- The codegen tests are now 30; the official RealWorld suite is still **157/157** with the new transpiler.
 
 Still open (found while writing, not changed):
 
