@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"dens/internal/codegen"
-	"dens/internal/graph"
-	"dens/internal/parser"
+	"github.com/Nextmind-srl/dens-lang/internal/codegen"
+	"github.com/Nextmind-srl/dens-lang/internal/graph"
+	"github.com/Nextmind-srl/dens-lang/internal/parser"
 )
 
 func TestGoldenBillingTranspileAndGoTest(t *testing.T) {

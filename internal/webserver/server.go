@@ -20,7 +20,7 @@ import (
 	"sync"
 	"time"
 
-	"dens/internal/parser"
+	"github.com/Nextmind-srl/dens-lang/internal/parser"
 
 	_ "modernc.org/sqlite"
 )

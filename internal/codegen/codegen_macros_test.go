@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"dens/internal/codegen"
-	"dens/internal/parser"
+	"github.com/Nextmind-srl/dens-lang/internal/codegen"
+	"github.com/Nextmind-srl/dens-lang/internal/parser"
 )
 
 // transpileAndGoTest parses src, generates Go and runs `go test` on the result.

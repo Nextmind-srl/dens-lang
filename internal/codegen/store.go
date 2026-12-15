@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"strings"
 
-	"dens/internal/parser"
+	"github.com/Nextmind-srl/dens-lang/internal/parser"
 )
 
 // emitStores generates zero-boilerplate Enterprise SQL CRUD + Auto-Migration + Pagination + TX helpers

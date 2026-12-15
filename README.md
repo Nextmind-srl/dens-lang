@@ -2,16 +2,16 @@
 
 **Dens is a macro language designed to be written by AI agents.** It gives you the compactness of Python with the runtime speed, concurrency and single native binary of Go — packing the patterns that make up most backend code (HTTP routes, typed SQL `QUERY`/`STORE`, validated structs, state machines, transactions, bounded worker pools) into one-line verified constructs, while keeping every program a flat dependency graph.
 
-Dens transpiles to idiomatic, `gofmt`-formatted **Go** with zero runtime library, so every program is normal Go you can read, audit and build without Dens.
+Dens transpiles to idiomatic, `gofmt`-formatted **Go** with no runtime library to install (the few helpers a program needs are emitted as plain Go in its own package), so every program is normal Go you can read, audit and build without Dens.
 
-> **Status:** **v0.9 RC (Public Preview)** — syntax frozen ([docs/DENS_SPEC_V1.md](docs/DENS_SPEC_V1.md)), 24 codegen tests and 15 Dens RealWorld implementations (2 hand-checked + 13 written by blind agents) passing 157/157. The transpiler is still regex/heuristic-based; replacing it with a recursive-descent parser + local type inference is the milestone for v1.0. We report unfavourable numbers alongside favourable ones.
+> **Status:** **v0.9 RC (Public Preview)** — syntax frozen ([docs/DENS_SPEC_V1.md](docs/DENS_SPEC_V1.md)), 26 codegen tests and 15 Dens RealWorld implementations (2 hand-checked + 13 written by blind agents) passing 157/157. The transpiler is still regex/heuristic-based; replacing it with a recursive-descent parser + local type inference is the milestone for v1.0. We report unfavourable numbers alongside favourable ones.
 
 ---
 
 ## Why Dens: write less, break less, read less
 
-1. **Write less.** One-line constructs (`HTTP`, `QUERY`, `STORE`, `T[...]`, `FSM`, `FAIL`, `R cond => v`, pipelines `|`, `par(N)`, `TX`) replace 15–80 lines of boilerplate Go.
-2. **Break less.** The code an agent does not write cannot be wrong: a declared `FSM` cannot take an illegal transition, `T[...]` always validates with the declared error code, `TX` always rolls back on error, `QUERY` binds parameters and scans typed rows.
+1. **Write less.** One-line constructs (`HTTP`, `QUERY`, `STORE`, `T[...]`, `FSM`, `FAIL`, `R cond => v`, pipelines `|`, `par(N)`, `TX`) replace what is typically dozens of lines of boilerplate Go (our estimate, not a measurement).
+2. **Break less.** Code an agent does not write is code it cannot get wrong (each construct is implemented and tested once in the transpiler instead of being re-written in every program): a declared `FSM` cannot take an illegal transition, `T[...]` always validates with the declared error code, `TX` always rolls back on error, `QUERY` binds parameters and scans typed rows.
 3. **Read less.** Programs are flat top-level nodes with explicit dependencies and declared effects: no classes, no inheritance, no hidden state. Dens code is about half the size of the equivalent Go, agents maintain it without opening the manual, and `dens context <symbol> --sigs` extracts only the subgraph needed for an edit.
 
 ---
@@ -29,7 +29,7 @@ All token counts use `cl100k_base`. Raw code, logs and verification scripts are 
 | Python (FastAPI, in-memory) | 157/157 | 1,167 req/s | 2,323 req/s | 85 MB |
 | **Dens (SQLite + `QUERY`)** | **157/157** | **1,937 req/s** (p99 79 ms) | **3,853 req/s** | 25 MB |
 
-Dens compiles to Go, so matching Go (~10× FastAPI) is expected: the point is **zero runtime overhead** for Python-sized code.
+Dens compiles to Go, so matching Go (~10× FastAPI) is expected: the point is **no runtime overhead** for Python-sized code. The Go and FastAPI baselines here were written by the same AI to the same design, not independently; the blind tests in §2 are the fair size comparison.
 
 ### 2. Blind tests from scratch (two independent model families, zero prior exposure to Dens)
 
@@ -80,7 +80,7 @@ What this shows, honestly:
 - Every failed build was a transpiler limit, fixed since (`@(J.obj(...))` element type; `xs += v` inside a one-line `if`).
 
 ### 5. Known limits (what is NOT solved yet)
-- **Cold-start reasoning ("thinking") overhead:** the modular manual cut the prompt overhead to ~2.1k tokens (`core.md` ~1.3k fixed prefix + task-category module), and prompt caching reduces repeated input cost by 90%. However, on cold one-shot tasks like `H07`, reasoning models (Gemini, DeepSeek, Kimi) still spend **7.5k–17.1k internal thinking tokens** (harness estimate: total − prompt − completion; Claude not measured) translating into an unseen syntax (vs 2.8k–6.2k in Go/Python), making cold one-shot total tokens roughly 1.8×–4.1× the Python ones (n=1 per model; the cause is plausible, not proven). Beating Python on *total* cold-start tokens requires native/fine-tuned model knowledge (go/no-go criterion for v1.0: pass@1 ≥ base+manual AND fewer total tokens on `H01–H07`).
+- **Cold-start reasoning ("thinking") overhead:** the modular manual cut the prompt overhead to ~2.1k tokens (`core.md` ~1.3k fixed prefix + task-category module), and prompt caching (where the provider supports it) cuts repeated input cost substantially, by about 90% on some providers. However, on cold one-shot tasks like `H07`, reasoning models (Gemini, DeepSeek, Kimi) still spend **7.5k–17.1k internal thinking tokens** (harness estimate: total − prompt − completion; Claude not measured) translating into an unseen syntax (vs 2.8k–6.2k in Go/Python), making cold one-shot total tokens roughly 1.8×–4.1× the Python ones (n=1 per model; the cause is plausible, not proven). Beating Python on *total* cold-start tokens requires native/fine-tuned model knowledge (go/no-go criterion for v1.0: pass@1 ≥ base+manual AND fewer total tokens on `H01–H07`).
 - **Small local models (7B–14B):** still lag frontier models on Dens; training on the verified v0.7/v0.8 corpus is in progress.
 - **Maintenance cost:** on unfamiliar code Dens is at parity with Python and Go on total agent tokens (§4), not cheaper yet.
 - **Parser:** still line-oriented regex/heuristics; recursive-descent parser + local type inference is planned before v1.0.
@@ -116,7 +116,12 @@ These 15 lines emit a typed Go state machine, validated structs, an authenticate
 ## Quick start
 
 ```bash
-# Install the CLI (Windows / Linux / macOS)
+# Install the CLI (Windows / Linux / macOS; needs Go 1.27+)
+go install github.com/Nextmind-srl/dens-lang/cmd/dens@latest
+
+# ...or from a clone, if you want to modify the transpiler
+git clone https://github.com/Nextmind-srl/dens-lang.git
+cd dens-lang
 go install ./cmd/dens
 
 # Transpile, run inline tests, build a native binary

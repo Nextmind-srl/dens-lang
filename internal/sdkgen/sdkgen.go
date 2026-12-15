@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"dens/internal/parser"
+	"github.com/Nextmind-srl/dens-lang/internal/parser"
 )
 
 func tsType(densT string, enumVals []string) string {

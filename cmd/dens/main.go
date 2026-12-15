@@ -14,11 +14,11 @@ import (
 	"strings"
 	"time"
 
-	"dens/internal/codegen"
-	"dens/internal/graph"
-	"dens/internal/parser"
-	"dens/internal/sdkgen"
-	"dens/internal/webserver"
+	"github.com/Nextmind-srl/dens-lang/internal/codegen"
+	"github.com/Nextmind-srl/dens-lang/internal/graph"
+	"github.com/Nextmind-srl/dens-lang/internal/parser"
+	"github.com/Nextmind-srl/dens-lang/internal/sdkgen"
+	"github.com/Nextmind-srl/dens-lang/internal/webserver"
 )
 
 const version = "0.9.1"

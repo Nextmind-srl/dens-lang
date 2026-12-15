@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"dens/internal/lexer"
+	"github.com/Nextmind-srl/dens-lang/internal/lexer"
 )
 
 var (

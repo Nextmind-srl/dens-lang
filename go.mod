@@ -1,4 +1,4 @@
-module dens
+module github.com/Nextmind-srl/dens-lang
 
 go 1.27.4
 

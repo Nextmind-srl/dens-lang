@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode"
 
-	"dens/internal/parser"
+	"github.com/Nextmind-srl/dens-lang/internal/parser"
 )
 
 type Node struct {

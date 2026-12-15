@@ -11,8 +11,8 @@ import (
 	"strings"
 	"unicode"
 
-	"dens/internal/lexer"
-	"dens/internal/parser"
+	"github.com/Nextmind-srl/dens-lang/internal/lexer"
+	"github.com/Nextmind-srl/dens-lang/internal/parser"
 )
 
 type Output struct {
