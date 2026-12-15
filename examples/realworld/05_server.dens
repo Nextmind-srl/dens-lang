@@ -1,0 +1,10 @@
+M main
+
+F main(){
+port := os.Getenv("PORT")
+port = ? port == "" => "8000"
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+fmt.Println("conduit (dens) listening on :" + port)
+log.Fatal(http.ListenAndServe(":"+port, mux))
+}

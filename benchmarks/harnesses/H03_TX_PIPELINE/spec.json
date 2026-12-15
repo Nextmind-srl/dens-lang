@@ -1,0 +1,14 @@
+{
+  "code": "H03_TX_PIPELINE",
+  "title": "Financial Ledger Aggregation Pipeline",
+  "category": "Data Pipeline / Filtering & Aggregation",
+  "description": "Filter valid ledger transactions, deduct 1.5% fee on EUR or 2.0% fee on USD, and return net total and count.",
+  "common_rules": "Given a list of ledger transactions where each transaction has: id (string), currency (string), amount (float64/double/number), status (string).\nRules:\n1. Keep ONLY transactions where status == 'SETTLED' AND amount > 0.0 AND (currency == 'EUR' OR currency == 'USD').\n2. For each kept transaction, compute net amount:\n   - If currency == 'EUR': net = amount * 0.985 (1.5% fee)\n   - If currency == 'USD': net = amount * 0.980 (2.0% fee)\n3. Sum all net amounts and round the final sum to 2 decimal places. Also return the count of kept transactions.\nReturn ONLY production code. Do NOT write main() or any tests.",
+  "contracts": {
+    "dens": "Module MUST be `M eval`.\nDefine struct: `T Tx(id:s,currency:s,amount:f,status:s)`\nDefine function: `F summarizeLedger(txs:[]Tx)->(f,i)` returning (netTotalRounded2, validCount).",
+    "go": "Package MUST be `package eval`.\nDefine struct `type Tx struct { ID string; Currency string; Amount float64; Status string }`\nExport function: `func SummarizeLedger(txs []Tx) (float64, int)`",
+    "python": "Define top-level function: `def summarize_ledger(txs: list[dict]) -> tuple[float, int]:`\nEach dict has keys `'id'`, `'currency'`, `'amount'`, `'status'`.",
+    "java": "Define public class `Solution` (no package) with:\n- `public static class Tx { public String id; public String currency; public double amount; public String status; public Tx(String id, String currency, double amount, String status) { this.id=id; this.currency=currency; this.amount=amount; this.status=status; } }`\n- `public static class Summary { public double total; public int count; public Summary(double total, int count) { this.total=total; this.count=count; } }`\n- `public static Summary summarizeLedger(Tx[] txs)`",
+    "typescript": "Export interface `export interface Tx { id: string; currency: string; amount: number; status: string; }`\nExport function: `export function summarizeLedger(txs: Tx[]): { total: number; count: number }`"
+  }
+}

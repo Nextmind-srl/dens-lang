@@ -1,0 +1,34 @@
+M orderfsm
+T Customer(id:i[>0],email:s[email],age:i[18..120],active:b)
+T Order(code:s[len>2],amount:f[>0],status:OrderState)
+FSM OrderState(Nuovo->Pagato|Annullato,Pagato->Spedito|Rimborsato,Spedito->Consegnato)
+F calcDiscount(a:f)->f{
+R ? a>=1000=>0.25 | a>=500=>0.15 | a>=100=>0.05 | _=>0.0
+}
+F netRevenue(orders:[]Order)->f{
+R orders | ?(.status==Pagato || .status==Spedito || .status==Consegnato) | @(.amount*(1-calcDiscount(.amount))) | sum
+}
+F countPaid(orders:[]Order)->i{
+R orders | ?(.status==Pagato) | count
+}
+F advanceOrder(o:Order,next:OrderState)->?Order{
+o.Validate()!
+o.Status.CanTransition(next)!
+o.Status = next
+R o
+}
+TEST orderfsm{
+Customer{Id:1,Email:"m.mancini@nextmind.it",Age:35,Active:true}.Validate()!ok
+Customer{Id:0,Email:"bad",Age:12,Active:true}.Validate()!err
+calcDiscount(1200)==0.25
+calcDiscount(600)==0.15
+calcDiscount(120)==0.05
+calcDiscount(40)==0.0
+ord := Order{Code:"ORD-100",Amount:1000,Status:Nuovo}
+paid, err := advanceOrder(ord, Pagato)
+if err != nil || paid.Status != Pagato { t.Fatalf("advance failed: %v", err) }
+_, badErr := advanceOrder(ord, Consegnato)
+if badErr == nil { t.Fatalf("expected invalid FSM transition error") }
+netRevenue([]Order{paid,{Code:"ORD-101",Amount:200,Status:Annullato}})==750
+countPaid([]Order{paid})==1
+}

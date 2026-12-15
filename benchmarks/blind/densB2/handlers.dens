@@ -1,0 +1,199 @@
+M main
+
+F register(ctx:ReqCtx)->?any{
+in := J.sub(ctx.Body, "user")
+name := J.str(in, "username")
+email := J.str(in, "email")
+pass := J.str(in, "password")
+FAIL strings.TrimSpace(name) == "" 422 "username: can't be blank"
+FAIL strings.TrimSpace(email) == "" 422 "email: can't be blank"
+FAIL pass == "" 422 "password: can't be blank"
+FAIL !validEmail(email) 422 "email: is invalid"
+FAIL userByName(name) != nil 409 "username: has already been taken"
+FAIL (users | ?(.email == email) | count) > 0 409 "email: has already been taken"
+u := &User{Id: newId(), Username: name, Email: email, Password: hash(pass)}
+users += u
+R userView(u)
+}
+
+F login(ctx:ReqCtx)->?any{
+in := J.sub(ctx.Body, "user")
+email := J.str(in, "email")
+pass := J.str(in, "password")
+FAIL email == "" 422 "email: can't be blank"
+FAIL pass == "" 422 "password: can't be blank"
+FAIL !validEmail(email) 422 "email: is invalid"
+xs := users | ?(.email == email && .password == hash(pass))
+FAIL len(xs) == 0 401 "credentials: invalid"
+R userView(xs[0])
+}
+
+F getUser(ctx:ReqCtx)->?any{
+u := needUser(ctx)!
+R userView(u)
+}
+
+F putUser(ctx:ReqCtx)->?any{
+u := needUser(ctx)!
+in := J.sub(ctx.Body, "user")
+name := J.str(in, "username", u.Username)
+email := J.str(in, "email", u.Email)
+pass := J.str(in, "password", "")
+FAIL strings.TrimSpace(name) == "" 422 "username: can't be blank"
+FAIL strings.TrimSpace(email) == "" 422 "email: can't be blank"
+FAIL !validEmail(email) 422 "email: is invalid"
+FAIL J.present(in, "password") && len(pass) < 8 422 "password: is too short (minimum is 8 characters)"
+FAIL (users | ?(.username == name && .id != u.Id) | count) > 0 409 "username: has already been taken"
+FAIL (users | ?(.email == email && .id != u.Id) | count) > 0 409 "email: has already been taken"
+u.Username = name
+u.Email = email
+u.Bio = J.str(in, "bio", u.Bio)
+u.Image = J.str(in, "image", u.Image)
+u.Password = ? J.present(in, "password") => hash(pass) | _ => u.Password
+R userView(u)
+}
+
+F getProfile(ctx:ReqCtx)->?any{
+u := userByName(ctx.Params["username"])
+FAIL u == nil 404 "profile: not found"
+R J.obj("profile", profileOf(u, viewer(ctx)))
+}
+
+F follow(ctx:ReqCtx)->?any{
+me := needUser(ctx)!
+u := userByName(ctx.Params["username"])
+FAIL u == nil 404 "profile: not found"
+follows = ? !isFollowing(me.Id, u.Id) => append(follows, Follow{Follower: me.Id, Followee: u.Id}) | _ => follows
+R J.obj("profile", profileOf(u, me))
+}
+
+F unfollow(ctx:ReqCtx)->?any{
+me := needUser(ctx)!
+u := userByName(ctx.Params["username"])
+FAIL u == nil 404 "profile: not found"
+follows = follows | ?(!(.follower == me.Id && .followee == u.Id))
+R J.obj("profile", profileOf(u, me))
+}
+
+F listArticles(ctx:ReqCtx)->?any{
+tag := ctx.Query["tag"]
+author := ctx.Query["author"]
+fav := ctx.Query["favorited"]
+limit, offset := paging(ctx)
+au := userByName(author)
+fu := userByName(fav)
+xs := newestFirst(articles)
+  | ?(tag == "" || slices.Contains(.tags, tag))
+  | ?(author == "" || (au != nil && .authorId == au.Id))
+  | ?(fav == "" || (fu != nil && slices.Contains(.favs, fu.Id)))
+R articlesView(xs, viewer(ctx), limit, offset)
+}
+
+F feed(ctx:ReqCtx)->?any{
+me := needUser(ctx)!
+limit, offset := paging(ctx)
+xs := newestFirst(articles) | ?(isFollowing(me.Id, .authorId))
+R articlesView(xs, me, limit, offset)
+}
+
+F getArticle(ctx:ReqCtx)->?any{
+a := findArticle(ctx.Params["slug"])!
+R J.obj("article", articleOf(a, viewer(ctx), true))
+}
+
+F createArticle(ctx:ReqCtx)->?any{
+me := needUser(ctx)!
+in := J.sub(ctx.Body, "article")
+title := J.str(in, "title")
+desc := J.str(in, "description")
+body := J.str(in, "body")
+FAIL strings.TrimSpace(title) == "" 422 "title: can't be blank"
+FAIL strings.TrimSpace(desc) == "" 422 "description: can't be blank"
+FAIL strings.TrimSpace(body) == "" 422 "body: can't be blank"
+id := newId()
+ts := now()
+a := &Article{Id: id, Slug: slugify(title, id), Title: title, Description: desc, Body: body, Tags: tagList(in), AuthorId: me.Id, CreatedAt: ts, UpdatedAt: ts}
+articles += a
+R J.obj("article", articleOf(a, me, true))
+}
+
+F updateArticle(ctx:ReqCtx)->?any{
+me := needUser(ctx)!
+a := findArticle(ctx.Params["slug"])!
+FAIL a.AuthorId != me.Id 403 "article: forbidden"
+in := J.sub(ctx.Body, "article")
+FAIL J.present(in, "tagList") && !J.has(in, "tagList") 422 "tagList: must be an array"
+a.Title = J.str(in, "title", a.Title)
+a.Description = J.str(in, "description", a.Description)
+a.Body = J.str(in, "body", a.Body)
+a.Tags = ? J.present(in, "tagList") => tagList(in) | _ => a.Tags
+a.UpdatedAt = now()
+R J.obj("article", articleOf(a, me, true))
+}
+
+F deleteArticle(ctx:ReqCtx)->?any{
+me := needUser(ctx)!
+a := findArticle(ctx.Params["slug"])!
+FAIL a.AuthorId != me.Id 403 "article: forbidden"
+articles = articles | ?(.id != a.Id)
+comments = comments | ?(.articleId != a.Id)
+R nil
+}
+
+F favorite(ctx:ReqCtx)->?any{
+me := needUser(ctx)!
+a := findArticle(ctx.Params["slug"])!
+a.Favs = ? !slices.Contains(a.Favs, me.Id) => append(a.Favs, me.Id) | _ => a.Favs
+R J.obj("article", articleOf(a, me, true))
+}
+
+F unfavorite(ctx:ReqCtx)->?any{
+me := needUser(ctx)!
+a := findArticle(ctx.Params["slug"])!
+a.Favs = slices.DeleteFunc(slices.Clone(a.Favs), func(id int) bool {
+R id == me.Id
+})
+R J.obj("article", articleOf(a, me, true))
+}
+
+F addComment(ctx:ReqCtx)->?any{
+me := needUser(ctx)!
+a := findArticle(ctx.Params["slug"])!
+body := J.str(J.sub(ctx.Body, "comment"), "body")
+FAIL strings.TrimSpace(body) == "" 422 "body: can't be blank"
+ts := now()
+c := &Comment{Id: newId(), ArticleId: a.Id, Body: body, AuthorId: me.Id, CreatedAt: ts, UpdatedAt: ts}
+comments += c
+R J.obj("comment", commentOf(c, me))
+}
+
+F listComments(ctx:ReqCtx)->?any{
+a := findArticle(ctx.Params["slug"])!
+v := viewer(ctx)
+views := comments | ?(.articleId == a.Id) | @(commentOf(., v))
+R map[string]any{"comments": views}
+}
+
+F deleteComment(ctx:ReqCtx)->?any{
+me := needUser(ctx)!
+a := findArticle(ctx.Params["slug"])!
+id := strconv.Atoi(ctx.Params["id"]) ?? 0
+xs := comments | ?(.id == id && .articleId == a.Id)
+FAIL len(xs) == 0 404 "comment: not found"
+FAIL xs[0].AuthorId != me.Id 403 "comment: forbidden"
+comments = comments | ?(.id != id)
+R nil
+}
+
+F tags(ctx:ReqCtx)->?any{
+all := articles | @(.tags)
+seen := map[string]bool{}
+out := []string{}
+for _, ts := range all {
+for _, t := range ts {
+out = ? !seen[t] => append(out, t) | _ => out
+seen[t] = true
+}
+}
+R map[string]any{"tags": out}
+}

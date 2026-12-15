@@ -1,0 +1,199 @@
+M main
+
+HTTP G /api/articles listArticles
+HTTP G /api/articles/feed feedArticles [auth=*]
+HTTP G /api/articles/:slug getArticle
+HTTP P /api/articles createArticle [auth=*] [status=201]
+HTTP U /api/articles/:slug updateArticle [auth=*]
+HTTP D /api/articles/:slug deleteArticle [auth=*] [status=204]
+HTTP P /api/articles/:slug/favorite favoriteArticle [auth=*]
+HTTP D /api/articles/:slug/favorite unfavoriteArticle [auth=*]
+HTTP G /api/tags getTags
+
+F findArticleBySlug(slug:s)->?Article{
+xs := articles | ?(.slug == slug)
+FAIL len(xs) == 0 404 "article: not found"
+R xs[0]
+}
+
+F favCount(articleId:i)->i{
+suffix := fmt.Sprintf(":%d", articleId)
+c := 0
+for k, v := range favorites {
+	c = ? v && strings.HasSuffix(k, suffix) => c + 1
+}
+R c
+}
+
+F articleTags(a:Article)->[]s{
+R a.TagList == nil => []string{}
+R a.TagList
+}
+
+F articleView(a:Article,viewer:i)->any{
+author := findUserById(a.AuthorId) ?? User{}
+fav := viewer > 0 && favorites[favKey(viewer, a.Id)]
+R J.obj("slug", a.Slug, "title", a.Title, "description", a.Description, "body", a.Body, "tagList", articleTags(a), "createdAt", a.CreatedAt, "updatedAt", a.UpdatedAt, "favorited", fav, "favoritesCount", favCount(a.Id), "author", profileView(author, viewer))
+}
+
+F articleListView(a:Article,viewer:i)->any{
+author := findUserById(a.AuthorId) ?? User{}
+fav := viewer > 0 && favorites[favKey(viewer, a.Id)]
+R J.obj("slug", a.Slug, "title", a.Title, "description", a.Description, "tagList", articleTags(a), "createdAt", a.CreatedAt, "updatedAt", a.UpdatedAt, "favorited", fav, "favoritesCount", favCount(a.Id), "author", profileView(author, viewer))
+}
+
+F parseLimitOffset(ctx:ReqCtx)->(i,i){
+limit := strconv.Atoi(ctx.Query["limit"]) ?? 20
+limit = ? limit < 0 => 0
+offset := strconv.Atoi(ctx.Query["offset"]) ?? 0
+offset = ? offset < 0 => 0
+R limit, offset
+}
+
+F paginateArticles(matched:[]Article,viewer:i,limit:i,offset:i)->any{
+sorted := append([]Article{}, matched...)
+sort.Slice(sorted, func(i, j int) bool {
+	R sorted[i].Id > sorted[j].Id
+})
+total := len(sorted)
+start := ? offset > total => total | _ => offset
+end := ? start+limit > total => total | _ => start + limit
+page := sorted[start:end]
+out := []any{}
+for _, a := range page {
+	out += articleListView(a, viewer)
+}
+R J.obj("articles", out, "articlesCount", total)
+}
+
+F listArticles(ctx:ReqCtx)->?any{
+viewer := viewerId(ctx)
+tag := ctx.Query["tag"]
+authorName := ctx.Query["author"]
+favName := ctx.Query["favorited"]
+authorId := -1
+if authorName != "" {
+	au, err := findUserByName(authorName)
+	R err != nil => J.obj("articles", []any{}, "articlesCount", 0)
+	authorId = au.Id
+}
+favUserId := -1
+if favName != "" {
+	fu, err := findUserByName(favName)
+	R err != nil => J.obj("articles", []any{}, "articlesCount", 0)
+	favUserId = fu.Id
+}
+matched := articles | ?((tag == "" || slices.Contains(.tagList, tag)) && (authorId == -1 || .authorId == authorId) && (favUserId == -1 || favorites[favKey(favUserId, .id)]))
+limit, offset := parseLimitOffset(ctx)
+R paginateArticles(matched, viewer, limit, offset)
+}
+
+F feedArticles(ctx:ReqCtx)->?any{
+me := currentUser(ctx)!
+matched := articles | ?(follows[followKey(me.Id, .authorId)])
+limit, offset := parseLimitOffset(ctx)
+R paginateArticles(matched, me.Id, limit, offset)
+}
+
+F getArticle(ctx:ReqCtx)->?any{
+a := findArticleBySlug(ctx.Params["slug"])!
+R J.obj("article", articleView(a, viewerId(ctx)))
+}
+
+F createArticle(ctx:ReqCtx)->?any{
+me := currentUser(ctx)!
+in := J.sub(ctx.Body, "article")
+title := strings.TrimSpace(J.str(in, "title"))
+desc := strings.TrimSpace(J.str(in, "description"))
+body := strings.TrimSpace(J.str(in, "body"))
+FAIL title == "" 422 "title: can't be blank"
+FAIL desc == "" 422 "description: can't be blank"
+FAIL body == "" 422 "body: can't be blank"
+FAIL J.present(in, "tagList") && !J.has(in, "tagList") 422 "tagList: must be an array"
+tags := cleanTags(J.strs(in, "tagList"))
+ts := nowTs()
+id := nextArticleId
+nextArticleId++
+a := Article{Id: id, Slug: makeSlug(J.str(in, "title"), id), Title: J.str(in, "title"), Description: J.str(in, "description"), Body: J.str(in, "body"), TagList: tags, CreatedAt: ts, UpdatedAt: ts, AuthorId: me.Id}
+articles += a
+R J.obj("article", articleView(a, me.Id))
+}
+
+F updateArticle(ctx:ReqCtx)->?any{
+me := currentUser(ctx)!
+a := findArticleBySlug(ctx.Params["slug"])!
+FAIL a.AuthorId != me.Id 403 "article: forbidden"
+in := J.sub(ctx.Body, "article")
+if J.present(in, "title") {
+	FAIL !J.has(in, "title") || strings.TrimSpace(J.str(in, "title")) == "" 422 "title: can't be blank"
+	a.Title = J.str(in, "title")
+}
+if J.present(in, "description") {
+	FAIL !J.has(in, "description") || strings.TrimSpace(J.str(in, "description")) == "" 422 "description: can't be blank"
+	a.Description = J.str(in, "description")
+}
+if J.present(in, "body") {
+	FAIL !J.has(in, "body") || strings.TrimSpace(J.str(in, "body")) == "" 422 "body: can't be blank"
+	a.Body = J.str(in, "body")
+}
+if J.present(in, "tagList") {
+	FAIL !J.has(in, "tagList") 422 "tagList: must be an array"
+	a.TagList = cleanTags(J.strs(in, "tagList"))
+}
+a.UpdatedAt = nextTs(a.UpdatedAt)
+for i := range articles {
+	if articles[i].Id == a.Id {
+		articles[i] = a
+		break
+	}
+}
+R J.obj("article", articleView(a, me.Id))
+}
+
+F deleteArticle(ctx:ReqCtx)->?any{
+me := currentUser(ctx)!
+a := findArticleBySlug(ctx.Params["slug"])!
+FAIL a.AuthorId != me.Id 403 "article: forbidden"
+articles = slices.DeleteFunc(articles, func(x Article) bool {
+	R x.Id == a.Id
+})
+comments = slices.DeleteFunc(comments, func(c Comment) bool {
+	R c.ArticleId == a.Id
+})
+suffix := fmt.Sprintf(":%d", a.Id)
+for k := range favorites {
+	if strings.HasSuffix(k, suffix) {
+		delete(favorites, k)
+	}
+}
+R nil
+}
+
+F favoriteArticle(ctx:ReqCtx)->?any{
+me := currentUser(ctx)!
+a := findArticleBySlug(ctx.Params["slug"])!
+favorites[favKey(me.Id, a.Id)] = true
+R J.obj("article", articleView(a, me.Id))
+}
+
+F unfavoriteArticle(ctx:ReqCtx)->?any{
+me := currentUser(ctx)!
+a := findArticleBySlug(ctx.Params["slug"])!
+delete(favorites, favKey(me.Id, a.Id))
+R J.obj("article", articleView(a, me.Id))
+}
+
+F getTags(ctx:ReqCtx)->?any{
+seen := map[string]bool{}
+out := []string{}
+for _, a := range articles {
+	for _, t := range a.TagList {
+		if !seen[t] {
+			seen[t] = true
+			out += t
+		}
+	}
+}
+sort.Strings(out)
+R J.obj("tags", out)
+}

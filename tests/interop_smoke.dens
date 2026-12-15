@@ -1,0 +1,57 @@
+M interop
+I encoding/json,strings
+USE "github.com/google/uuid" as uid
+T Payload(id:s[len>4],label:s[nonempty])
+GO {
+type RawTag interface {
+	TagString() string
+}
+func rawJoinClean(parts []string) string {
+	var out []string
+	for _, p := range parts {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, strings.ToUpper(t))
+		}
+	}
+	return strings.Join(out, "-")
+}
+}
+F marshalPayload(p:Payload)->?s{
+p.Validate()!
+raw=json.Marshal(p)!
+R string(raw)
+}
+F parseExternalUUID(raw:s)->?s{
+parsed=uid.Parse(raw)!
+R strings.ToUpper(parsed.String())
+}
+F newExternalUUID()->s{
+R uid.NewString()
+}
+F rawEscapeDemo(n:i)->s{
+label := ""
+GO {
+if n > 10 {
+	if n%2 == 0 {
+		label = "BIG_EVEN"
+	} else {
+		label = "BIG_ODD"
+	}
+} else {
+	label = "SMALL"
+}
+}
+R rawJoinClean([]string{"dens", label})
+}
+TEST interopSmoke{
+j, err := marshalPayload(Payload{Id:"ID-100",Label:"ok"})
+if err != nil || !strings.Contains(j, `"id":"ID-100"`) { t.Fatalf("stdlib json+! failed: %v %v", j, err) }
+u := newExternalUUID()
+norm, err := parseExternalUUID(u)
+if err != nil || len(norm) != 36 { t.Fatalf("external uuid+! failed: %v %v", norm, err) }
+_, badErr := parseExternalUUID("not-a-valid-uuid")
+if badErr == nil { t.Fatalf("expected uuid parse error") }
+rawEscapeDemo(24)=="DENS-BIG_EVEN"
+rawEscapeDemo(15)=="DENS-BIG_ODD"
+rawEscapeDemo(3)=="DENS-SMALL"
+}

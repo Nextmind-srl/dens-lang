@@ -1,0 +1,1139 @@
+M main
+I bytes,database/sql,encoding/csv,encoding/json,errors,flag,fmt,math,net/http,os,os/exec,path/filepath,regexp,runtime,sort,strconv,strings,sync,time
+USE _ "modernc.org/sqlite"
+VAR evalDB:*sql.DB
+VAR densBin:s=""
+VAR densRoot:s="."
+VAR reFence:*regexp.Regexp=regexp.MustCompile("(?s)```[a-zA-Z0-9_-]*\\s*\\n(.*?)```")
+VAR reRuntime:*regexp.Regexp=regexp.MustCompile(`RUNTIME_MS=([0-9]+(?:[.,][0-9]+)?)`)
+VAR reDensMod:*regexp.Regexp=regexp.MustCompile(`(?m)^M\s+[A-Za-z0-9_]+`)
+VAR reGoPkg:*regexp.Regexp=regexp.MustCompile(`(?m)^package\s+[A-Za-z0-9_]+`)
+VAR reOpStrLit:*regexp.Regexp=regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+VAR reOpGuard:*regexp.Regexp=regexp.MustCompile(`^(?:R\s+\?\s|[A-Za-z_][\w.]*(?:\[[^\]]*\])?\s*:?=\s*\?\s)`)
+VAR reOpPipe:*regexp.Regexp=regexp.MustCompile(`\|\s*(?:\?\(|@\(|sum\b|count\b|collect\b|first\b)`)
+VAR reOpPar:*regexp.Regexp=regexp.MustCompile(`\bpar\(`)
+VAR reOpRail:*regexp.Regexp=regexp.MustCompile(`\?\?|!!|\)!\s*$`)
+VAR reOpTx:*regexp.Regexp=regexp.MustCompile(`^TX(?:\s+in\b|\s*\{)`)
+VAR reOpSliceDecl:*regexp.Regexp=regexp.MustCompile(`(?:\bVAR\s+(\w+)\s*:\s*\[\]|(\w+)\s*:\s*\[\]|(\w+)\s*:=\s*(?:make\(\[\]|\[\]))`)
+VAR reOpSliceAppend:*regexp.Regexp=regexp.MustCompile(`^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?)\s*\+=\s*(.+)$`)
+VAR reOpCompLit:*regexp.Regexp=regexp.MustCompile(`^[A-Z][A-Za-z0-9_]*\{`)
+VAR reOpConstraint:*regexp.Regexp=regexp.MustCompile(`^T\s.*\[(?:[<>]=?-?\d|-?\d+\.\.|nonempty\]|email\]|len[<>]|\w+\|[\w|]+\])`)
+VAR reOpErrCode:*regexp.Regexp=regexp.MustCompile(`^(?:T|FSM)\s.*\)\s+err="?[A-Za-z]`)
+VAR queueMu:sync.Mutex
+VAR activeModels:map[int]bool=map[int]bool{}
+VAR runningLanes:map[string]bool=map[string]bool{}
+VAR queueMaxRetries:i=3
+VAR helpDevText:s=""
+VAR reHintTypeMethod:*regexp.Regexp=regexp.MustCompile(`\b[A-Z]\w*\.(?:validate|valid|allowed|canTransition|can_transition|transition|isValid)\(`)
+VAR reHintSingleQuote:*regexp.Regexp=regexp.MustCompile(`'[A-Za-z_][\w.-]*[A-Za-z0-9_]'`)
+VAR reHintTernary:*regexp.Regexp=regexp.MustCompile(`\)\s*:\s*\(|[\w'"\])]\s*\?\s*[\w'"(.-][^\n]*?\s:\s`)
+VAR reHintSeq:*regexp.Regexp=regexp.MustCompile(`\bseq\(|\brange\(\s*\d|[(,&|!]\s*_\s*(?:[!%<>*+-]|==)|%\s*_\b`)
+VAR reHintMultiPipe:*regexp.Regexp=regexp.MustCompile(`\|\s*(?:sum|count|collect|first)\w*(?:\([^)]*\))?\s*,`)
+VAR reHintImpVar:*regexp.Regexp=regexp.MustCompile(`(?m)^I\s+\w+\s*=`)
+VAR reHintVarLit:*regexp.Regexp=regexp.MustCompile(`(?m)^VAR\s+\w+\s*(?::[^=\n]*)?=\s*(?:\{\}|\[\])\s*$`)
+VAR hintTypeMethod:s=`FSM/T methods are called on a VALUE, never on the type name: from := OrderSt(cur); from.Valid(); from.CanTransition(to)! ; for a T value: v.Validate()!`
+VAR hintSingleQuote:s=`Strings use double quotes: "SETTLED", not 'SETTLED'.`
+VAR hintTernary:s=`There is no c ? a : b ternary. Use a guard: R ? c=>a | _=>b  or  x := ? c=>a | _=>b  or, inside a pipeline, @(? c=>a | _=>b).`
+VAR hintSeq:s=`seq(), range(n) and the _ placeholder do not exist. Write a plain Go for loop.`
+VAR hintMultiPipe:s=`A pipeline returns ONE value. Write one pipeline per value: t := xs | ... | sum(f), then n := xs | ... | count, then R t, n.`
+VAR hintImpVar:s=`I is only for imports. Package variables: VAR counter:int  or  VAR m:map[int]T=map[int]T{}.`
+VAR hintVarLit:s=`Package variables need a Go type and a typed literal: VAR m:map[int]T=map[int]T{}  /  VAR xs:[]string.`
+VAR hintOneLineF:s=`An F body must be written as F name(args){ then one statement per line, then } on its own line.`
+VAR hintReturns:s=`In ->?T functions every plain return needs two values: return zero, err (R v adds the nil error). In ->? functions write return nil.`
+VAR hintDirective:s=`Top-level lines can only be M, I, USE, VAR, T, FSM, STORE, HTTP, F, memo(...) F, TEST. Statements go inside an F body.`
+VAR hintUndefined:s=`You used a function, method or field that does not exist. Use only constructs from the reference or plain Go.`
+VAR hintStrayQ:s=`A ? reached Go code: guards start a line (R ? ... or x := ? ...) and ?(...) is only valid right after | in a pipeline.`
+VAR reHintIfReturnErr:*regexp.Regexp=regexp.MustCompile(`(?m)^\s*if\s+.*\{\s*return\s+[^{\n]*(errors\.New|fmt\.Errorf|HTTPErr)`)
+VAR reHintIfReturnVal:*regexp.Regexp=regexp.MustCompile(`(?m)^\s*if\s+.*\{\s*return\s+[^,\n]+\s*\}\s*$`)
+VAR hintUseFail:s=`Use FAIL cond "CODE: msg" instead of if cond { return zero, errors.New("CODE: msg") }. The zero value is inferred from the return type. For a dynamic message write FAIL cond => fmt.Sprintf(...).`
+VAR hintUseCondRet:s=`Use R cond => val instead of if cond { return val }. On ->?T the , nil is added automatically.`
+
+FSM RunState(Queued->Running|Verifying|Failed|Skipped,Running->Verifying|Failed|Skipped,Verifying->Passed|Retrying|Failed,Retrying->Running|Failed|Skipped,Passed->Queued,Failed->Queued,Skipped->Queued)
+
+T ProviderModel(id:i,name:s[nonempty],providerType:s[nonempty],baseUrl:s,modelId:s[nonempty],apiKey:s,temperature:f[0..2],enabled:b)
+T HarnessTask(code:s,title:s,category:s,description:s,commonRules:s,contractDens:s,contractGo:s,contractPython:s,contractJava:s,contractTs:s)
+T EvalRun(id:i,duelId:s,timestamp:s,modelId:i,modelName:s,taskCode:s,targetLang:s,status:RunState,promptTokens:i,cachedTokens:i,completionTokens:i,totalTokens:i,codeTokensEst:i,thinkingTokensEst:i,llmLatencyMs:i,verifyLatencyMs:i,totalDurationMs:i,runtimeMs:f,passAt1:b,passFinal:b,attempts:i,errorCategory:s,errorLog:s,generatedCode:s,codeLines:i,codeChars:i,superOpsUsed:s,densLinePct:i,archived:b)
+T DuelReq(taskCode:s[nonempty],modelIds:[]i,modes:[]s,maxRetries:i[1..5])
+T DuelStartRes(duelId:s,taskCode:s,totalRuns:i,status:s)
+T TestConnReq(id:i,name:s,providerType:s[nonempty],baseUrl:s,modelId:s[nonempty],apiKey:s)
+T TestConnRes(ok:b,latencyMs:i,model:s,reply:s,error:s)
+T RuntimeInfo(name:s,available:b,command:s,version:s)
+T DeleteRes(deleted:b,id:s)
+T LLMResult(text:s,promptTokens:i,cachedTokens:i,completionTokens:i,totalTokens:i,latencyMs:i,errMsg:s)
+T VerifyOut(ok:b,category:s,log:s,code:s,latencyMs:i,runtimeMs:f)
+T EvalJob(run:EvalRun,model:ProviderModel,task:HarnessTask)
+T ModelProgress(modelId:i,modelName:s,total:i,passed:i,failed:i,skipped:i,queued:i,running:i,active:b)
+T QueueToggleReq(modelId:i,active:b)
+T SkipRunReq(runId:i[>0])
+T RetryFailedReq(duelId:s,modelId:i,runId:i,maxRetries:i,forceStrict:b)
+T ArchiveReq(runId:i,duelId:s,maxId:i,archived:b)
+T ManualSubmitReq(runId:i[>0],code:s[nonempty],promptTokens:i,cachedTokens:i,completionTokens:i,llmLatencyMs:i,attempts:i)
+T ActionRes(ok:b,count:i,message:s)
+
+STORE ProviderModel in evalDB as "provider_models"
+STORE EvalRun in evalDB as "eval_runs"
+
+F classifyError(lang:s,stderr:s,timedOut:b)->s{
+low := strings.ToLower(stderr)
+R ? timedOut=>`TIMEOUT` | strings.Contains(low,"syntaxerror")||strings.Contains(low,"unexpected token")||strings.Contains(low,"unrecognized dens")||strings.Contains(low,"non-ascii operator")||strings.Contains(low,"expected ';'")||strings.Contains(low,"unclosed '{'")=>`SYNTAX_ERROR` | strings.Contains(low,"ts2322")||strings.Contains(low,"ts2345")||strings.Contains(low,"incompatible types")||strings.Contains(low,"cannot use")||strings.Contains(low,"typeerror")||strings.Contains(low,"type mismatch")=>`TYPE_ERROR` | strings.Contains(low,"--- fail:")||strings.Contains(low,"assertionerror")||strings.Contains(low,"assert")||strings.Contains(low,"panic:")||strings.Contains(low,"t.fatal")||strings.Contains(low,"expected ")||strings.Contains(low,"test failed")=>`TEST_FAIL` | _=>`COMPILE_ERROR`
+}
+
+F transitionRunState(from:RunState,to:RunState)->?RunState{
+from.CanTransition(to)!
+R to
+}
+
+F moveRun(run:*EvalRun,to:RunState){
+if _, err := transitionRunState(run.Status, to); err != nil {
+fmt.Printf("[harness] run %d: %v\n", run.Id, err)
+run.ErrorLog = strings.TrimSpace(run.ErrorLog + "\n[harness] " + err.Error())
+}
+run.Status = to
+}
+
+F thinkTokens(total:i,prompt:i,completion:i,code:i)->i{
+hidden := ? total-prompt-completion > 0 => total-prompt-completion | _ => 0
+R ? completion+hidden-code > 0 => completion+hidden-code | _ => 0
+}
+
+F resolveEnvSecret(raw:s)->s{
+t := strings.TrimSpace(raw)
+R ? strings.HasPrefix(t,"ENV:")=>strings.TrimSpace(os.Getenv(strings.TrimPrefix(t,"ENV:"))) | _=>t
+}
+
+F maskKey(raw:s)->s{
+t := strings.TrimSpace(raw)
+R ? t==""=>"" | strings.HasPrefix(t,"ENV:")=>t | len(t)<=6=>"******" | _=>t[:3]+"****"+t[len(t)-3:]
+}
+
+F findDensBinary()->s{
+_, stErr := os.Stat(densBin)
+R densBin != "" && stErr == nil => densBin
+wd := os.Getwd() ?? "."
+exe := ? runtime.GOOS == "windows" => "dens.exe" | _ => "dens"
+for _, c := range []string{filepath.Join(densRoot,"bin",exe),filepath.Join(wd,"bin",exe),filepath.Join(wd,"..","bin",exe),filepath.Join(wd,"..","..","bin",exe)} {
+	abs := filepath.Abs(c) ?? ""
+	fi := os.Stat(abs) !! _ => continue
+	densBin = ? abs != "" && !fi.IsDir() => abs
+	R abs != "" && !fi.IsDir() => abs
+}
+p := exec.LookPath(exe) ?? ""
+densBin = ? p != "" => p
+R p
+}
+
+F findHarnessesDir()->s{
+wd := os.Getwd() ?? "."
+for _, c := range []string{filepath.Join(densRoot,"benchmarks","harnesses"),filepath.Join(wd,"benchmarks","harnesses"),filepath.Join(wd,"..","benchmarks","harnesses"),filepath.Join(wd,"..","..","benchmarks","harnesses")} {
+	fi := os.Stat(c) !! _ => continue
+	R fi.IsDir() => c
+}
+R filepath.Join(densRoot,"benchmarks","harnesses")
+}
+
+F readFirstFile(cands:[]s,minLen:i,fallback:s)->s{
+for _, c := range cands {
+	b := os.ReadFile(c) !! _ => continue
+	R len(b) > minLen => string(b)
+}
+R fallback
+}
+
+F readManualModule(name:s)->s{
+wd := os.Getwd() ?? "."
+fn := name + ".md"
+R readFirstFile([]string{filepath.Join(densRoot,"docs","manual",fn),filepath.Join(wd,"docs","manual",fn),filepath.Join(wd,"..","docs","manual",fn),filepath.Join(wd,"..","..","docs","manual",fn)},20,"")
+}
+
+F manualModulesForTask(task:HarnessTask)->[]s{
+cat := strings.ToLower(task.Code + " " + task.Category)
+R strings.Contains(cat, "http") || strings.Contains(cat, "web") || strings.Contains(cat, "sql") || strings.Contains(cat, "realworld") => []string{"http", "sql"}
+R strings.Contains(cat, "concurr") || strings.Contains(cat, "worker") || strings.Contains(cat, "parallel") || strings.Contains(cat, "h03") || strings.Contains(cat, "h04") || strings.Contains(cat, "h06") => []string{"fsm", "concurrency"}
+R []string{"fsm"}
+}
+
+F readDensSpecForTask(task:HarnessTask)->s{
+core := strings.TrimSpace(readManualModule("core"))
+R core == "" => readDensSpecText()
+parts := []string{core}
+for _, m := range manualModulesForTask(task) {
+	txt := strings.TrimSpace(readManualModule(m))
+	parts = addOpIf(parts, txt != "", txt)
+}
+R strings.Join(parts, "\n\n") + "\n"
+}
+
+F readDensSpecText()->s{
+wd := os.Getwd() ?? "."
+R readFirstFile([]string{filepath.Join(densRoot,"docs","DENS_AI_MANUAL.md"),filepath.Join(wd,"docs","DENS_AI_MANUAL.md"),filepath.Join(wd,"..","docs","DENS_AI_MANUAL.md"),filepath.Join(wd,"..","..","docs","DENS_AI_MANUAL.md")},100,"M eval\nF fn(x:f)->?f{ R x }")
+}
+
+F readHelpDevText()->s{
+wd := os.Getwd() ?? "."
+R readFirstFile([]string{filepath.Join(densRoot,"docs","HELPDEV.md"),filepath.Join(wd,"docs","HELPDEV.md"),filepath.Join(wd,"..","docs","HELPDEV.md"),filepath.Join(wd,"..","..","docs","HELPDEV.md")},100,"")
+}
+
+F densHints(code:s,errLog:s)->s{
+hasTernary, hasOneLineF := false, false
+arrowTok := "=" + ">"
+for _, ln := range strings.Split(code, "\n") {
+	t := strings.TrimSpace(ln)
+	hasTernary = ? !strings.Contains(t, arrowTok) && reHintTernary.MatchString(t) => true
+	hasOneLineF = ? strings.HasPrefix(t, "F ") && !strings.HasSuffix(t, "{") => true
+}
+out := []string{}
+out = addOpIf(out, reHintTypeMethod.MatchString(code) || (strings.Contains(errLog, "has no field or method") && strings.Contains(errLog, "St")), "- "+hintTypeMethod)
+out = addOpIf(out, reHintSingleQuote.MatchString(code) || strings.Contains(errLog, "U+0027") || strings.Contains(errLog, "more than one character in rune literal"), "- "+hintSingleQuote)
+out = addOpIf(out, hasTernary, "- "+hintTernary)
+out = addOpIf(out, hasOneLineF, "- "+hintOneLineF)
+out = addOpIf(out, reHintSeq.MatchString(code), "- "+hintSeq)
+out = addOpIf(out, reHintMultiPipe.MatchString(code), "- "+hintMultiPipe)
+out = addOpIf(out, reHintImpVar.MatchString(code), "- "+hintImpVar)
+out = addOpIf(out, reHintVarLit.MatchString(code), "- "+hintVarLit)
+out = addOpIf(out, strings.Contains(errLog, "not enough return values") || strings.Contains(errLog, "too many return values"), "- "+hintReturns)
+out = addOpIf(out, strings.Contains(errLog, "unrecognized Dens directive"), "- "+hintDirective)
+out = addOpIf(out, reHintIfReturnErr.MatchString(code), "- "+hintUseFail)
+out = addOpIf(out, reHintIfReturnVal.MatchString(code) && !reHintIfReturnErr.MatchString(code), "- "+hintUseCondRet)
+out = addOpIf(out, strings.Contains(errLog, "U+003F"), "- "+hintStrayQ)
+out = addOpIf(out, strings.Contains(errLog, "undefined") || strings.Contains(errLog, "has no field or method"), "- "+hintUndefined)
+R len(out) == 0 => ""
+R "\n\n=== TARGETED DENS FIXES (detected in your code) ===\n" + strings.Join(out, "\n")
+}
+
+F hintsFor(lang:s,code:s,errLog:s)->s{
+R !strings.HasPrefix(lang, "dens_") => ""
+R densHints(code, errLog)
+}
+
+F serveUI()->s{
+wd := os.Getwd() ?? "."
+R readFirstFile([]string{filepath.Join(densRoot,"apps","dens_eval_harness.html"),filepath.Join(wd,"apps","dens_eval_harness.html"),filepath.Join(wd,"dens_eval_harness.html")},10,"<h1>Dens Eval Harness</h1><p>File apps/dens_eval_harness.html non trovato.</p>")
+}
+
+F listHarnessTasks()->[]HarnessTask{
+dir := findHarnessesDir()
+entries := os.ReadDir(dir) !! _ => return []HarnessTask{}
+out := []HarnessTask{}
+for _, e := range entries {
+	if !e.IsDir() { continue }
+	raw := os.ReadFile(filepath.Join(dir, e.Name(), "spec.json")) !! _ => continue
+	txt := string(raw)
+	code := ? J.str(txt, "code") != "" => J.str(txt, "code") | _ => e.Name()
+	out += HarnessTask{Code:code,Title:J.str(txt,"title"),Category:J.str(txt,"category"),Description:J.str(txt,"description"),CommonRules:J.str(txt,"common_rules"),ContractDens:J.str(txt,"contracts.dens"),ContractGo:J.str(txt,"contracts.go"),ContractPython:J.str(txt,"contracts.python"),ContractJava:J.str(txt,"contracts.java"),ContractTs:J.str(txt,"contracts.typescript")}
+}
+sort.Slice(out, func(i, j int) bool { return out[i].Code < out[j].Code })
+R out
+}
+
+F getHarnessTask(code:s)->?HarnessTask{
+for _, t := range listHarnessTasks() {
+	R t.Code == code => t
+}
+R HarnessTask{}, errors.New("task not found: " + code)
+}
+
+F taskContractForLang(t:HarnessTask,lang:s)->s{
+R ? strings.HasPrefix(lang,"dens_")=>t.ContractDens | lang=="go"||lang=="go_few_shot"=>t.ContractGo | lang=="python"||lang=="python_few_shot"=>t.ContractPython | lang=="java"=>t.ContractJava | lang=="typescript"=>t.ContractTs | _=>""
+}
+
+F collectSliceNames(code:s)->{s:b}{
+names := map[string]bool{}
+for _, m := range reOpSliceDecl.FindAllStringSubmatch(code, -1) {
+	if m[1] != "" { names[m[1]] = true }
+	if m[2] != "" { names[m[2]] = true }
+	if m[3] != "" { names[m[3]] = true }
+}
+R names
+}
+
+F isSliceAppendLine(bare:s,slices:{s:b})->b{
+sm := reOpSliceAppend.FindStringSubmatch(bare)
+R sm == nil => false
+lhs, rhs := strings.TrimSpace(sm[1]), strings.TrimSpace(sm[2])
+R strings.HasPrefix(rhs, "...") || slices[lhs] || reOpCompLit.MatchString(rhs)
+}
+
+F addOpIf(ops:[]s,ok:b,name:s)->[]s{
+R !ok => ops
+ops += name
+R ops
+}
+
+F detectDensSuperOps(lang:s,code:s)->s{
+R !strings.HasPrefix(lang, "dens_") => "-"
+slices := collectSliceNames(code)
+hasGuard, hasFail, hasCondRet, hasPipe, hasFold, hasAppend, hasPar, hasRail := false, false, false, false, false, false, false, false
+hasFsm, hasStore, hasTx, hasHttp, hasMemo, hasConstraint, hasErrCode := false, false, false, false, false, false, false
+arrowTok := "=" + ">"
+foldTok := "|" + " fold("
+for _, raw := range strings.Split(code, "\n") {
+	line := strings.TrimSpace(raw)
+	bare := reOpStrLit.ReplaceAllString(line, `""`)
+	hasGuard = ? reOpGuard.MatchString(bare) => true
+	hasFail = ? strings.HasPrefix(bare, "FAIL ") => true
+	hasCondRet = ? strings.HasPrefix(bare, "R ") && !strings.HasPrefix(bare, "R ?") && strings.Contains(bare, arrowTok) => true
+	hasPipe = ? reOpPipe.MatchString(bare) => true
+	hasFold = ? strings.Contains(bare, foldTok) => true
+	hasAppend = ? isSliceAppendLine(bare, slices) => true
+	hasPar = ? reOpPar.MatchString(bare) => true
+	hasRail = ? reOpRail.MatchString(bare) => true
+	hasFsm = ? strings.HasPrefix(bare, "FSM ") => true
+	hasStore = ? strings.HasPrefix(bare, "STORE ") => true
+	hasTx = ? reOpTx.MatchString(bare) => true
+	hasHttp = ? strings.HasPrefix(bare, "HTTP ") => true
+	hasMemo = ? strings.HasPrefix(bare, "memo(") => true
+	hasConstraint = ? reOpConstraint.MatchString(bare) => true
+	hasErrCode = ? reOpErrCode.MatchString(line) => true
+}
+ops := []string{}
+ops = addOpIf(ops, hasFail, "fail")
+ops = addOpIf(ops, hasCondRet, "condret")
+ops = addOpIf(ops, hasGuard, "guard")
+ops = addOpIf(ops, hasPipe, "pipe")
+ops = addOpIf(ops, hasFold, "fold")
+ops = addOpIf(ops, hasAppend, "append")
+ops = addOpIf(ops, hasPar, "par")
+ops = addOpIf(ops, hasRail, "rail")
+ops = addOpIf(ops, hasFsm, "fsm")
+ops = addOpIf(ops, hasStore, "store")
+ops = addOpIf(ops, hasTx, "tx")
+ops = addOpIf(ops, hasHttp, "http")
+ops = addOpIf(ops, hasMemo, "memo")
+ops = addOpIf(ops, hasConstraint, "constraint")
+ops = addOpIf(ops, hasErrCode, "errcode")
+R len(ops) == 0 => "none"
+R strings.Join(ops, ",")
+}
+
+F isReplaceableGo(bare:s)->b{
+R strings.HasPrefix(bare, "if ") || strings.HasPrefix(bare, "} else") || strings.HasPrefix(bare, "else") || strings.HasPrefix(bare, "switch") || strings.HasPrefix(bare, "case ") || strings.HasPrefix(bare, "default:") || strings.HasPrefix(bare, "return") || strings.HasPrefix(bare, "go ") || strings.HasPrefix(bare, "defer ") || strings.HasPrefix(bare, "select") || strings.HasPrefix(bare, "var ") || strings.Contains(bare, "errors.New(") || strings.Contains(bare, "append(") || strings.Contains(bare, "make(chan") || strings.Contains(bare, "sync.") || strings.Contains(bare, "<-")
+}
+
+// % Dens = Dens-construct lines / (Dens + plain-Go logic lines). `for` loops are allowed in Dens, so they count as Dens. Plain assignments, calls and `x++` are neutral (no Dens alternative). Only Go that has a Dens construct counts as Go: `if`/`else`/`switch`, `return`, `errors.New`, explicit `append`, `go`/`defer`/`sync`/chan, `var`. Declarations (M,T,F,FSM,VAR...) and bare `R x` are neutral.
+F densLineKind(ln:s,slices:{s:b})->i{
+R ln == "" || ln == "}" || strings.HasPrefix(ln, "//") => 0
+bare := reOpStrLit.ReplaceAllString(ln, `""`)
+hasOp := strings.Contains(bare, "=>") || strings.Contains(bare, "??") || strings.Contains(bare, "!!") || strings.Contains(bare, "par(") || strings.Contains(bare, "| ?(") || strings.Contains(bare, "| @(") || strings.Contains(bare, "| sum") || strings.Contains(bare, "| count") || strings.Contains(bare, "| collect") || strings.Contains(bare, "| fold(") || isSliceAppendLine(bare, slices) || strings.HasSuffix(bare, "!") || strings.HasPrefix(bare, "|")
+R hasOp => 2
+R strings.HasPrefix(bare, "FAIL ") || reOpTx.MatchString(bare) || strings.HasPrefix(bare, "WITH ") || strings.HasPrefix(bare, "spawn ") || strings.HasPrefix(bare, "batch(") || strings.HasPrefix(bare, "loop(") || strings.HasPrefix(bare, "memo(") => 2
+R strings.HasPrefix(bare, "for ") || strings.HasPrefix(bare, "for{") || bare == "for {" => 2
+for _, p := range []string{"M ", "I ", "USE ", "VAR ", "T ", "FSM ", "STORE ", "HTTP ", "CRON ", "TEST ", "F ", "R "} {
+R strings.HasPrefix(bare, p) => 0
+}
+R isReplaceableGo(bare) => 1
+R 0
+}
+
+F calcDensLinePct(lang:s,code:s)->i{
+R !strings.HasPrefix(lang, "dens_") || strings.TrimSpace(code) == "" => 0
+slices := collectSliceNames(code)
+dens := 0
+goN := 0
+for _, raw := range strings.Split(code, "\n") {
+k := densLineKind(strings.TrimSpace(raw), slices)
+dens = ? k == 2 => dens+1 | _ => dens
+goN = ? k == 1 => goN+1 | _ => goN
+}
+R dens + goN == 0 => 100
+R int(math.Round(float64(dens) * 100.0 / float64(dens+goN)))
+}
+
+F buildSystemPrompt(lang:s,densSpec:s)->s{
+fewShotDens := "\n=== DENS PRODUCTION EXAMPLE (NO TESTS, NO MAIN) ===\nM eval\nF fee(a:f)->?f{\nFAIL a < 0 \"VALIDATION: negative amount\"\nR ? a>=500=>math.Round(a*0.9*100)/100 | _=>math.Round(a*100)/100\n}\n"
+fewShotGo := "\n=== GO PRODUCTION EXAMPLE (NO TESTS, NO MAIN) ===\npackage eval\nimport (\"errors\"; \"math\")\nfunc Fee(a float64) (float64, error) {\nif a < 0 { return 0, errors.New(\"neg\") }\nif a >= 500 { return math.Round(a*0.9*100)/100, nil }\nreturn math.Round(a*100)/100, nil\n}\n"
+fewShotPy := "\n=== PYTHON PRODUCTION EXAMPLE (NO TESTS, NO MAIN) ===\ndef fee(a: float) -> float:\n    if a < 0:\n        raise ValueError('neg')\n    return round(a * 0.9, 2) if a >= 500 else round(a, 2)\n"
+// Keep identical to SYSTEM_PROMPT in training/gen_dens_dataset_v07.py and SYSTEM in training/Modelfile.v07
+nativeRules := "You are an expert Dens (v0.8) programmer. Output ONLY valid production .dens code inside a single ```dens code"
+nativeRules += " block. Write as little plain Go as possible: use Dens constructs for everything they cover (T[...] constraint"
+nativeRules += "s with err=\"CODE\", FSM, FAIL cond \"CODE: msg\" (FAIL cond 404 \"field: msg\" in HTTP handlers), R cond => val, gu"
+nativeRules += "ards `R ? ... => ...`, `x := ? ... => ...` and `x = ? cond => v`, pipelines `|` (bare `.` = the item) with `fo"
+nativeRules += "ld(init, fn)!`, `xs += v`, `par(N)`, `TX { ... }`, `loop(i:=0,i<n)->i++ {`, `!`, `??`, `!!`, `memo`, `HTTP` ro"
+nativeRules += "utes with `[auth=*] [status=201]` and `HTTP * [lock]`, `J.sub`/`J.str(raw, key, default)`) and plain Go only i"
+nativeRules += "nside algorithm bodies (loops, arithmetic, string scanning) where no construct exists. Never write `if`, `else"
+nativeRules += "` or `switch`: every `if` has a Dens form. Do NOT write main() or TEST blocks unless the user asks for tests."
+densRules := "Write ONLY production Dens (.dens) code for module `M eval` implementing the exact requested function "
+densRules += "signatures. Write as little plain Go as possible: use Dens constructs for everything they cover - FAIL "
+densRules += "cond \"CODE: msg\" for error exits, R cond => val for early returns, guards `R ? ... => ...`, pipelines "
+densRules += "`|`, `par(N)`, `FSM`, `T[...]` constraints, `!` `??` `!!`, `STORE`, `TX`. Plain Go is allowed ONLY inside "
+densRules += "algorithm bodies (loops, arithmetic, string scanning) where no Dens construct exists. Every Go `if` has a "
+densRules += "Dens form: `FAIL cond \"CODE: msg\"` (exit with error), `R cond => v` (exit with value), `x = ? cond => v` "
+densRules += "(conditional assignment, no default needed), `x := ? c=>v | _=>d` (choice). Never write `if`, `else` or `switch`; "
+densRules += "inside a loop use a guard assignment or a pipeline instead of `if cond { continue }`. Do NOT write `F main()` and do NOT write any "
+densRules += "`TEST` blocks. Output ONLY the code inside a single ```dens block.\n"
+goRules := "Write ONLY idiomatic production Go code in `package eval` implementing the exact requested exported "
+goRules += "signatures (stdlib only). Do NOT write `func main()` and do NOT write any `func Test...` functions. Output "
+goRules += "ONLY the code inside a single ```go block."
+pyRules := "Write ONLY idiomatic production Python 3 code (stdlib only) implementing the exact requested functions. Do "
+pyRules += "NOT write any tests or `if __name__ == '__main__':` block. Output ONLY the code inside a single ```python "
+pyRules += "block."
+javaRules := "Write ONLY idiomatic production Java code (stdlib only, no package declaration) defining `public class "
+javaRules += "Solution` with the exact requested static methods. Do NOT write `main` or tests. Output ONLY the code inside "
+javaRules += "a single ```java block."
+tsRules := "Write ONLY idiomatic production TypeScript code (Node stdlib only, zero external npm packages) exporting the "
+tsRules += "exact requested functions/types. Do NOT write tests or top-level execution. Output ONLY the code inside a "
+tsRules += "single ```ts block."
+switch lang {
+case "dens_native":
+return nativeRules
+case "dens_zero_shot":
+return densRules + densSpec
+case "dens_few_shot":
+return densRules + densSpec + fewShotDens
+case "dens_strict":
+return "STRICT DENS MODE (NO GO BOILERPLATE): Write PURE idiomatic Dens v0.6 for module `M eval`. You are STRICTLY FORBIDDEN from using Go `if`, `switch`, `go func`, `sync.WaitGroup`, `make(chan`, or `var` statements. You MUST use Dens constructs: `FAIL cond \"CODE: msg\"`, `R cond => val`, `R ? c=>v | _=>d`, `x := ? c=>v | _=>d`, pipelines `|`, `par(N)`, `FSM`, `T[...]`, `!`, `??`, `!!`, `| fold(init, fn)!` for sequential state, `xs += v` to append, `TX { ... }` for atomic changes to module state, and `loop(i:=0,i<n)->i++ {` or a plain `for` for loops (both are fine). Use a pipeline when a loop only transforms or filters a list. Keep other plain Go to the minimum. Every Go `if` has a Dens form: `FAIL cond \"CODE: msg\"` (exit with error), `R cond => v` (exit with value), `x = ? cond => v` (conditional assignment, no default needed), `x := ? c=>v | _=>d` (choice). Never write `if`, `else` or `switch`; inside a loop use a guard assignment or a pipeline instead of `if cond { continue }`. Any forbidden Go construct will be rejected by the strict linter. Do NOT write `F main()` or `TEST` blocks. Output ONLY the code inside a single ```dens block.\n" + densSpec + fewShotDens
+case "go":
+return goRules
+case "go_few_shot":
+return goRules + fewShotGo
+case "python":
+return pyRules
+case "python_few_shot":
+return pyRules + fewShotPy
+case "java":
+return javaRules
+case "typescript":
+return tsRules
+}
+R "Write ONLY production code matching the contract inside a single code block."
+}
+
+F extractCodeBlock(raw:s)->s{
+matches := reFence.FindAllStringSubmatch(raw, -1)
+best := ""
+for _, m := range matches {
+	cand := strings.TrimSpace(m[1])
+	best = ? len(cand) > len(best) => cand
+}
+R best != "" => best
+tr := strings.TrimSpace(raw)
+R ? strings.HasPrefix(tr,"M ")||strings.HasPrefix(tr,"package ")||strings.Contains(tr,"def ")||strings.Contains(tr,"class Solution")||strings.Contains(tr,"export ")||strings.Contains(tr,"function ")=>tr | _=>""
+}
+
+F parseRuntimeMs(out:s)->f{
+m := reRuntime.FindStringSubmatch(out)
+R len(m) < 2 => 0.0
+R strconv.ParseFloat(strings.ReplaceAll(m[1], ",", "."), 64) ?? 0.0
+}
+
+F normalizeDensModule(code:s)->s{
+R reDensMod.MatchString(code) => reDensMod.ReplaceAllString(code, "M eval")
+R "M eval\n" + code
+}
+
+F normalizeGoPackage(code:s)->s{
+R reGoPkg.MatchString(code) => reGoPkg.ReplaceAllString(code, "package eval")
+R "package eval\n\n" + code
+}
+
+F importProvidersFromArena(){
+cnt := CountProviderModel("") ?? 0
+if cnt > 0 { return }
+wd := os.Getwd() ?? "."
+srcPath := ""
+for _, c := range []string{filepath.Join(densRoot,"dens_bench_arena.db"),filepath.Join(wd,"dens_bench_arena.db"),filepath.Join(wd,"..","dens_bench_arena.db")} {
+	if fi, err := os.Stat(c); err == nil && !fi.IsDir() { srcPath = c; break }
+}
+if srcPath != "" {
+	srcDB, err := sql.Open("sqlite", srcPath)
+	if err == nil {
+		defer srcDB.Close()
+		rows, err2 := srcDB.Query("SELECT name, providerType, baseUrl, modelId, apiKey, temperature, enabled FROM provider_models ORDER BY id ASC")
+		if err2 == nil {
+			defer rows.Close()
+			imported := 0
+			for rows.Next() {
+				var p ProviderModel
+				var en int
+				if err3 := rows.Scan(&p.Name, &p.ProviderType, &p.BaseUrl, &p.ModelId, &p.ApiKey, &p.Temperature, &en); err3 == nil {
+					p.Enabled = en != 0
+					if _, e4 := SaveProviderModel(p); e4 == nil { imported++ }
+				}
+			}
+			if imported > 0 {
+				fmt.Printf("Auto-imported %d provider models from %s\n", imported, srcPath)
+				return
+			}
+		}
+	}
+}
+for _, p := range []ProviderModel{{Name:"Ollama Local Qwen2.5-Coder 14B",ProviderType:"openai_compat",BaseUrl:"http://localhost:11434",ModelId:"qwen2.5-coder:14b",ApiKey:"",Temperature:0.0,Enabled:true},{Name:"Ollama Dens-Coder 7B (Fine-Tuned)",ProviderType:"openai_compat",BaseUrl:"http://localhost:11434",ModelId:"dens-coder-7b:latest",ApiKey:"",Temperature:0.0,Enabled:true}} {
+	_, _ = SaveProviderModel(p)
+}
+}
+
+F initEvalDB(dbPath:s)->?b{
+db := sql.Open("sqlite",dbPath)!
+db.SetMaxOpenConns(1)
+evalDB = db
+InitProviderModelTable()!
+InitEvalRunTable()!
+_, _ = evalDB.Exec("UPDATE eval_runs SET status='Queued' WHERE status IN ('Running','Verifying','Retrying')")
+importProvidersFromArena()
+R true
+}
+
+F listProviderModelsMasked()->[]ProviderModel{
+rows := ListProviderModel("ORDER BY id ASC") ?? []ProviderModel{}
+for i := range rows { rows[i].ApiKey = maskKey(rows[i].ApiKey) }
+R rows
+}
+
+F saveProviderModel(p:ProviderModel)->?ProviderModel{
+p.Validate()!
+old := GetProviderModel(p.Id) ?? p
+p.ApiKey = ? p.Id > 0 && (strings.Contains(p.ApiKey,"****") || strings.TrimSpace(p.ApiKey) == "") => old.ApiKey
+saved := SaveProviderModel(p)!
+saved.ApiKey = maskKey(saved.ApiKey)
+R saved
+}
+
+F deleteProviderByID(id:s)->?DeleteRes{
+numId := strconv.Atoi(strings.TrimSpace(id))!
+FAIL numId <= 0 "invalid id"
+DeleteProviderModel(numId)!
+R DeleteRes{Deleted:true,Id:id}
+}
+
+F listEvalRunsDB(duel_id:s)->[]EvalRun{
+did := strings.TrimSpace(duel_id)
+q := ? did != "" => "duelId=? ORDER BY id DESC" | _ => "ORDER BY id DESC LIMIT 300"
+args := ? did != "" => []any{did} | _ => []any{}
+rows := ListEvalRun(q, args...) ?? []EvalRun{}
+loop(i:=0,i<len(rows))->i++ {
+	r := rows[i]
+	r.SuperOpsUsed = ? r.GeneratedCode != "" => detectDensSuperOps(r.TargetLang, r.GeneratedCode)
+	r.DensLinePct = ? r.GeneratedCode != "" => calcDensLinePct(r.TargetLang, r.GeneratedCode)
+	r.ThinkingTokensEst = ? r.TotalTokens > 0 => thinkTokens(r.TotalTokens, r.PromptTokens, r.CompletionTokens, r.CodeTokensEst)
+	rows[i] = r
+}
+R rows
+}
+
+F probeRuntime(name:s,bin:s,arg:s)->RuntimeInfo{
+R !SH.has(bin) => RuntimeInfo{Name:name,Available:false,Command:bin,Version:"not found"}
+out := SH.run("", 4, bin, arg)
+first := strings.TrimSpace(strings.Split(out.Out, "\n")[0])
+first = ? len(first) > 64 => first[:64]
+R RuntimeInfo{Name:name,Available:true,Command:bin,Version:first}
+}
+
+F detectLocalRuntimes()->[]RuntimeInfo{
+dp := findDensBinary()
+di := RuntimeInfo{Name:"dens",Available:dp!="",Command:dp,Version:"not found"}
+if dp != "" { di.Version = strings.TrimSpace(SH.run("", 4, dp, "version").Out) }
+R []RuntimeInfo{di,probeRuntime("go","go","version"),probeRuntime("python","python","--version"),probeRuntime("java","javac","-version"),probeRuntime("node/ts","node","--version")}
+}
+
+F callGeminiHTTP(p:ProviderModel,apiKey:s,sysPrompt:s,userPrompt:s)->LLMResult{
+base := strings.TrimRight(strings.TrimSpace(p.BaseUrl), "/")
+base = ? base == "" => "https://generativelanguage.googleapis.com"
+endpoint := ? strings.Contains(base, ":generateContent") => base + "?key=" + apiKey | _ => base + "/v1beta/models/" + p.ModelId + ":generateContent?key=" + apiKey
+body := J.obj("system_instruction", J.obj("parts", J.arr(J.obj("text", sysPrompt))), "contents", J.arr(J.obj("role", "user", "parts", J.arr(J.obj("text", userPrompt)))), "generationConfig", J.obj("temperature", p.Temperature))
+res := NET.post(endpoint, body, nil, 120) !! e => return LLMResult{LatencyMs:res.LatencyMs,ErrMsg:e.Error()}
+txt := J.str(res.Body, "candidates.0.content.parts.0.text")
+R txt == "" => LLMResult{LatencyMs:res.LatencyMs,ErrMsg:"risposta Gemini vuota"}
+pt := J.int(res.Body, "usageMetadata.promptTokenCount")
+ct := J.int(res.Body, "usageMetadata.candidatesTokenCount")
+tot := J.int(res.Body, "usageMetadata.totalTokenCount")
+tot = ? tot == 0 => pt + ct
+R LLMResult{Text:txt,PromptTokens:pt,CachedTokens:J.int(res.Body,"usageMetadata.cachedContentTokenCount"),CompletionTokens:ct,TotalTokens:tot,LatencyMs:res.LatencyMs}
+}
+
+F callAnthropicHTTP(p:ProviderModel,apiKey:s,sysPrompt:s,userPrompt:s)->LLMResult{
+base := strings.TrimRight(strings.TrimSpace(p.BaseUrl), "/")
+base = ? base == "" => "https://api.anthropic.com"
+endpoint := ? strings.HasSuffix(base, "/messages") => base | _ => base + "/v1/messages"
+body := J.obj("model", p.ModelId, "max_tokens", 4096, "temperature", p.Temperature, "system", sysPrompt, "messages", J.arr(J.obj("role", "user", "content", userPrompt)))
+res := NET.post(endpoint, body, NET.hdr("x-api-key", apiKey, "anthropic-version", "2023-06-01"), 120) !! e => return LLMResult{LatencyMs:res.LatencyMs,ErrMsg:e.Error()}
+txt := J.str(res.Body, "content.0.text")
+R txt == "" => LLMResult{LatencyMs:res.LatencyMs,ErrMsg:"risposta Anthropic vuota"}
+inT := J.int(res.Body, "usage.input_tokens")
+outT := J.int(res.Body, "usage.output_tokens")
+R LLMResult{Text:txt,PromptTokens:inT,CachedTokens:J.int(res.Body,"usage.cache_read_input_tokens"),CompletionTokens:outT,TotalTokens:inT+outT,LatencyMs:res.LatencyMs}
+}
+
+F callOpenAICompatHTTP(p:ProviderModel,apiKey:s,sysPrompt:s,userPrompt:s)->LLMResult{
+base := strings.TrimRight(strings.TrimSpace(p.BaseUrl), "/")
+base = ? base == "" => "https://api.openai.com"
+endpoint := ? strings.HasSuffix(base, "/chat/completions") => base | strings.HasSuffix(base, "/v1") => base + "/chat/completions" | _ => base + "/v1/chat/completions"
+hdrs := ? apiKey != "" => NET.hdr("Authorization", "Bearer "+apiKey) | _ => map[string]string{}
+hdrs["x-opencode-session"] = ? strings.Contains(strings.ToLower(endpoint), "opencode.ai") => "ses_dens_eval_harness"
+body := J.obj("model", p.ModelId, "temperature", p.Temperature, "messages", J.arr(J.obj("role", "system", "content", sysPrompt), J.obj("role", "user", "content", userPrompt)))
+body["options"] = ? strings.Contains(strings.ToLower(endpoint), "11434") => J.obj("num_ctx", 8192)
+res := NET.post(endpoint, body, hdrs, 240) !! e => return LLMResult{LatencyMs:res.LatencyMs,ErrMsg:e.Error()}
+txt := J.str(res.Body, "choices.0.message.content")
+R txt == "" => LLMResult{LatencyMs:res.LatencyMs,ErrMsg:"risposta OpenAI-compat vuota"}
+pt := J.int(res.Body, "usage.prompt_tokens")
+ct := J.int(res.Body, "usage.completion_tokens")
+tot := J.int(res.Body, "usage.total_tokens")
+tot = ? tot == 0 => pt + ct
+R LLMResult{Text:txt,PromptTokens:pt,CachedTokens:J.int(res.Body,"usage.prompt_tokens_details.cached_tokens"),CompletionTokens:ct,TotalTokens:tot,LatencyMs:res.LatencyMs}
+}
+
+F callLLMProvider(p:ProviderModel,sysPrompt:s,userPrompt:s)->LLMResult{
+apiKey := resolveEnvSecret(p.ApiKey)
+pt := strings.ToLower(strings.TrimSpace(p.ProviderType))
+R ? pt=="google_gemini"=>callGeminiHTTP(p,apiKey,sysPrompt,userPrompt) | pt=="anthropic"=>callAnthropicHTTP(p,apiKey,sysPrompt,userPrompt) | _=>callOpenAICompatHTTP(p,apiKey,sysPrompt,userPrompt)
+}
+
+F toVerify(lang:s,code:s,o:ShOut)->VerifyOut{
+rt := parseRuntimeMs(o.Out)
+R o.Ok => VerifyOut{Ok:true,Category:"NONE",Log:o.Out,Code:code,LatencyMs:o.LatencyMs,RuntimeMs:rt}
+R VerifyOut{Ok:false,Category:classifyError(lang,o.Out,o.TimedOut),Log:o.Out,Code:code,LatencyMs:o.LatencyMs,RuntimeMs:rt}
+}
+
+F checkStrictDens(code:s)->s{
+errs := []string{}
+reIfSingleAssign := regexp.MustCompile(`^if\s+.+\{\s*[A-Za-z_][A-Za-z0-9_.]*\s*=\s*[^;=]+\s*\}$`)
+for idx, raw := range strings.Split(code, "\n") {
+	ln := strings.TrimSpace(raw)
+	if ln == "" || strings.HasPrefix(ln, "//") { continue }
+	bare := reOpStrLit.ReplaceAllString(ln, `""`)
+	if reHintIfReturnErr.MatchString(bare) {
+		errs += fmt.Sprintf("line %d: replaceable Go `if ... return err` -> use `FAIL cond \"CODE: msg\"`: %s", idx+1, ln)
+	} else if reHintIfReturnVal.MatchString(bare) {
+		errs += fmt.Sprintf("line %d: replaceable Go `if ... return val` -> use `R cond => val`: %s", idx+1, ln)
+	} else if reIfSingleAssign.MatchString(bare) {
+		errs += fmt.Sprintf("line %d: replaceable Go `if ... { x = v }` -> use `x = ? cond => v`: %s", idx+1, ln)
+	}
+	if strings.Contains(bare, "append(") {
+		errs += fmt.Sprintf("line %d: replaceable Go `append(...)` -> use `xs += v` or `xs += ...ys`: %s", idx+1, ln)
+	}
+	if strings.HasPrefix(bare, "switch ") || bare == "switch {" {
+		errs += fmt.Sprintf("line %d: replaceable Go `switch` -> use Dens guard `R ? ...` or `x := ? ...`: %s", idx+1, ln)
+	}
+	if strings.Contains(bare, "go func") || strings.Contains(bare, "WaitGroup") || strings.Contains(bare, "make(chan") {
+		errs += fmt.Sprintf("line %d: manual Go concurrency -> use Dens `par(N) slice | fn`: %s", idx+1, ln)
+	}
+	if strings.HasPrefix(bare, "var ") {
+		errs += fmt.Sprintf("line %d: replaceable Go `var` -> use `VAR` at module level or `:=`: %s", idx+1, ln)
+	}
+}
+R len(errs) == 0 => ""
+R "STRICT_DENS_WARNING (replaceable Go boilerplate detected in dens_strict mode, Variant B):\n" + strings.Join(errs, "\n")
+}
+
+F verifyHiddenHarness(taskCode:s,lang:s,rawLLM:s)->VerifyOut{
+code := extractCodeBlock(rawLLM)
+R code == "" => VerifyOut{Ok:false,Category:"EXTRACT_ERROR",Log:"Nessun blocco di codice estratto"}
+hFile := ? strings.HasPrefix(lang, "dens_") => "test.dens" | lang == "go" || lang == "go_few_shot" => "test.go" | lang == "python" || lang == "python_few_shot" => "test.py" | lang == "java" => "test.java" | lang == "typescript" => "test.ts" | _ => ""
+R hFile == "" => VerifyOut{Ok:false,Category:"COMPILE_ERROR",Log:"Linguaggio non supportato: "+lang,Code:code}
+hDir := filepath.Join(findHarnessesDir(), taskCode)
+hBytes := os.ReadFile(filepath.Join(hDir, hFile)) !! e => return VerifyOut{Ok:false,Category:"COMPILE_ERROR",Log:"Harness "+hFile+" mancante: "+e.Error(),Code:code}
+tmp := os.MkdirTemp("", "dens_eval_*") !! e => return VerifyOut{Ok:false,Category:"COMPILE_ERROR",Log:e.Error(),Code:code}
+defer os.RemoveAll(tmp)
+
+if strings.HasPrefix(lang, "dens_") {
+	strictWarn := ? lang == "dens_strict" => checkStrictDens(code) | _ => ""
+	dbin := findDensBinary()
+	R dbin == "" => VerifyOut{Ok:false,Category:"RUNTIME_MISSING",Log:"Binario dens non trovato",Code:code}
+	_ = os.WriteFile(filepath.Join(tmp, "solution.dens"), []byte(normalizeDensModule(code)+"\n"), 0644)
+	_ = os.WriteFile(filepath.Join(tmp, "z_harness_test.dens"), hBytes, 0644)
+	v := toVerify("dens", code, SH.run(tmp, 45, dbin, "test", tmp))
+	v.Category = ? strictWarn != "" && v.Ok => "STRICT_DENS_WARNING"
+	v.Log = ? strictWarn != "" => strictWarn + "\n\n" + v.Log
+	R v
+}
+if lang == "go" || lang == "go_few_shot" {
+	R !SH.has("go") => VerifyOut{Ok:false,Category:"RUNTIME_MISSING",Log:"go non trovato",Code:code}
+	_ = os.WriteFile(filepath.Join(tmp,"go.mod"), []byte("module eval_sandbox\n\ngo 1.23\n"), 0644)
+	_ = os.WriteFile(filepath.Join(tmp,"solution.go"), []byte(normalizeGoPackage(code)+"\n"), 0644)
+	_ = os.WriteFile(filepath.Join(tmp,"harness_test.go"), hBytes, 0644)
+	R toVerify("go", code, SH.run(tmp, 45, "go", "test", "-v", "./..."))
+}
+if lang == "python" || lang == "python_few_shot" {
+	py := ? SH.has("python") => "python" | _ => "python3"
+	R !SH.has(py) => VerifyOut{Ok:false,Category:"RUNTIME_MISSING",Log:"python non trovato",Code:code}
+	_ = os.WriteFile(filepath.Join(tmp,"solution.py"), []byte(code+"\n"), 0644)
+	_ = os.WriteFile(filepath.Join(tmp,"harness_test.py"), hBytes, 0644)
+	R toVerify("python", code, SH.run(tmp, 45, py, "harness_test.py"))
+}
+if lang == "java" {
+	R !SH.has("javac") || !SH.has("java") => VerifyOut{Ok:false,Category:"RUNTIME_MISSING",Log:"javac/java non trovati",Code:code}
+	_ = os.WriteFile(filepath.Join(tmp,"Solution.java"), []byte(code+"\n"), 0644)
+	_ = os.WriteFile(filepath.Join(tmp,"HarnessTest.java"), hBytes, 0644)
+	c := SH.run(tmp, 45, "javac", "Solution.java", "HarnessTest.java")
+	R !c.Ok => toVerify("java", code, c)
+	r := SH.run(tmp, 45, "java", "-ea", "HarnessTest")
+	r.LatencyMs += c.LatencyMs
+	R toVerify("java", code, r)
+}
+R !SH.has("node") => VerifyOut{Ok:false,Category:"RUNTIME_MISSING",Log:"node non trovato",Code:code}
+_ = os.WriteFile(filepath.Join(tmp,"solution.ts"), []byte(code+"\n"), 0644)
+_ = os.WriteFile(filepath.Join(tmp,"harness_test.ts"), hBytes, 0644)
+o := SH.run(tmp, 45, "node", "--experimental-strip-types", "harness_test.ts")
+o = ? !o.Ok && strings.Contains(o.Out, "bad option") && SH.has("npx") => SH.run(tmp, 45, "npx", "--yes", "tsx", "harness_test.ts")
+R toVerify("typescript", code, o)
+}
+
+F executeEvalLifecycle(run:EvalRun,mdl:ProviderModel,task:HarnessTask,maxRetries:i,densSpec:s)->EvalRun{
+tStart := time.Now()
+maxRetries = ? maxRetries < 1 => 1
+promptLang := run.TargetLang
+promptLang = ? strings.HasPrefix(promptLang, "dens_") && promptLang != "dens_strict" && strings.Contains(strings.ToLower(mdl.ModelId), "dens-coder") => "dens_native"
+taskSpec := readDensSpecForTask(task)
+taskSpec = ? taskSpec == "" => densSpec
+sysPrompt := buildSystemPrompt(promptLang, taskSpec)
+contract := taskContractForLang(task, run.TargetLang)
+userPrompt := fmt.Sprintf("Task [%s - %s]:\n%s\n\nSpecification:\n%s\n\nEXACT LANGUAGE CONTRACT (MANDATORY):\n%s", task.Code, task.Title, task.Description, task.CommonRules, contract)
+moveRun(&run, Running)
+_, _ = SaveEvalRun(run)
+curPrompt := userPrompt
+loop(att:=1,att<=maxRetries)->att++ {
+	run.Attempts = att
+	needFallback := att >= 2 && promptLang == "dens_native" && strings.HasPrefix(run.TargetLang, "dens_")
+	curSys := ? needFallback && helpDevText != "" => sysPrompt + "\n\n" + helpDevText | needFallback => buildSystemPrompt(run.TargetLang, taskSpec) | _ => sysPrompt
+	resp := callLLMProvider(mdl, curSys, curPrompt)
+	run.PromptTokens += resp.PromptTokens
+	run.CachedTokens += resp.CachedTokens
+	run.CompletionTokens += resp.CompletionTokens
+	run.TotalTokens += resp.TotalTokens
+	run.LlmLatencyMs += resp.LatencyMs
+	if resp.ErrMsg != "" {
+		run.ErrorCategory = "API_ERROR"
+		run.ErrorLog = resp.ErrMsg
+		moveRun(&run, Failed)
+		run.TotalDurationMs = int(time.Since(tStart).Milliseconds())
+		_, _ = SaveEvalRun(run)
+		R run
+	}
+	moveRun(&run, Verifying)
+	_, _ = SaveEvalRun(run)
+	vres := verifyHiddenHarness(task.Code, run.TargetLang, resp.Text)
+	run.VerifyLatencyMs += vres.LatencyMs
+	run.RuntimeMs = vres.RuntimeMs
+	run.GeneratedCode = vres.Code
+	run.SuperOpsUsed = detectDensSuperOps(run.TargetLang, vres.Code)
+	run.DensLinePct = calcDensLinePct(run.TargetLang, vres.Code)
+	run.CodeChars = len(vres.Code)
+	run.CodeTokensEst = int(math.Round(float64(len(vres.Code)) / 3.8))
+	run.ThinkingTokensEst = thinkTokens(run.TotalTokens, run.PromptTokens, run.CompletionTokens, run.CodeTokensEst)
+	run.CodeLines = ? strings.TrimSpace(vres.Code) != "" => len(strings.Split(strings.TrimSpace(vres.Code), "\n"))
+	run.ErrorCategory = vres.Category
+	run.ErrorLog = vres.Log
+	if vres.Ok {
+		run.PassFinal = true
+		run.PassAt1 = ? att == 1 => true
+		moveRun(&run, Passed)
+		run.TotalDurationMs = int(time.Since(tStart).Milliseconds())
+		_, _ = SaveEvalRun(run)
+		R run
+	}
+	if vres.Category == "RUNTIME_MISSING" || att >= maxRetries {
+		moveRun(&run, Failed)
+		run.TotalDurationMs = int(time.Since(tStart).Milliseconds())
+		_, _ = SaveEvalRun(run)
+		R run
+	}
+	moveRun(&run, Retrying)
+	_, _ = SaveEvalRun(run)
+	moveRun(&run, Running)
+	curPrompt = fmt.Sprintf("%s\n\n=== PREVIOUS ATTEMPT %d FAILED HIDDEN HARNESS (%s) ===\nYour Code:\n```\n%s\n```\nHidden Test Harness Output:\n%s\n\nFix the exact bug above while strictly following the contract. Output ONLY the complete corrected production code inside a single code block.", userPrompt, att, vres.Category, vres.Code, vres.Log + hintsFor(run.TargetLang, vres.Code, vres.Log))
+}
+R run
+}
+
+F modelLane(m:ProviderModel)->s{
+R strings.ToLower(strings.TrimSpace(m.ProviderType)) == "manual" => "manual"
+u := strings.ToLower(m.BaseUrl)
+R ? strings.Contains(u,"localhost")||strings.Contains(u,"127.0.0.1")=>"local_gpu" | _=>fmt.Sprintf("cloud_%d", m.Id)
+}
+
+F pickNextQueuedForLane(lane:s)->?EvalJob{
+runs := ListEvalRun("status='Queued' AND archived=0 ORDER BY id ASC") ?? []EvalRun{}
+FAIL len(runs) == 0 "empty"
+taskMap := map[string]HarnessTask{}
+for _, t := range listHarnessTasks() { taskMap[t.Code] = t }
+for _, r := range runs {
+	queueMu.Lock()
+	isAct := activeModels[r.ModelId]
+	queueMu.Unlock()
+	if !isAct { continue }
+	mdl := GetProviderModel(r.ModelId) !! _ => continue
+	if modelLane(mdl) != lane { continue }
+	tsk, ok := taskMap[r.TaskCode]
+	if !ok { continue }
+	R EvalJob{Run:r,Model:mdl,Task:tsk}
+}
+R EvalJob{}, errors.New("none")
+}
+
+F ensureLaneWorker(lane:s){
+if lane == "manual" { return }
+queueMu.Lock()
+if runningLanes[lane] { queueMu.Unlock(); return }
+runningLanes[lane] = true
+queueMu.Unlock()
+spawn {
+	densSpec := readDensSpecText()
+	if helpDevText == "" { helpDevText = readHelpDevText() }
+	for {
+		jb, err := pickNextQueuedForLane(lane)
+		if err != nil {
+			queueMu.Lock()
+			runningLanes[lane] = false
+			queueMu.Unlock()
+			return
+		}
+		queueMu.Lock()
+		mr := queueMaxRetries
+		queueMu.Unlock()
+		executeEvalLifecycle(jb.Run, jb.Model, jb.Task, mr, densSpec)
+	}
+}
+}
+
+F apiQueueState()->[]ModelProgress{
+runs := ListEvalRun("archived=0 ORDER BY id ASC") ?? []EvalRun{}
+mMap := map[int]*ModelProgress{}
+order := []int{}
+for _, r := range runs {
+	mp, ok := mMap[r.ModelId]
+	if !ok {
+		queueMu.Lock()
+		act := activeModels[r.ModelId]
+		queueMu.Unlock()
+		mp = &ModelProgress{ModelId:r.ModelId,ModelName:r.ModelName,Active:act}
+		mMap[r.ModelId] = mp
+		order += r.ModelId
+	}
+	mp.Total++
+	mp.Passed = ? r.Status == Passed => mp.Passed + 1
+	mp.Failed = ? r.Status == Failed => mp.Failed + 1
+	mp.Skipped = ? r.Status == Skipped => mp.Skipped + 1
+	mp.Queued = ? r.Status == Queued => mp.Queued + 1
+	mp.Running = ? r.Status != Passed && r.Status != Failed && r.Status != Skipped && r.Status != Queued => mp.Running + 1
+}
+out := []ModelProgress{}
+for _, id := range order {
+	out += *mMap[id]
+}
+R out
+}
+
+F apiQueueToggle(req:QueueToggleReq)->?ActionRes{
+mdl := GetProviderModel(req.ModelId) !! _ => return ActionRes{}, errors.New("modello non trovato")
+queueMu.Lock()
+activeModels[req.ModelId] = req.Active
+queueMu.Unlock()
+if req.Active {
+	ensureLaneWorker(modelLane(mdl))
+	R ActionRes{Ok:true,Count:1,Message:"Avviato " + mdl.Name}
+}
+R ActionRes{Ok:true,Count:0,Message:"In pausa " + mdl.Name}
+}
+
+F apiSkipRun(req:SkipRunReq)->?ActionRes{
+r := GetEvalRun(req.RunId) !! _ => return ActionRes{}, errors.New("run non trovato")
+R r.Status == Passed || r.Status == Failed => ActionRes{Ok:false,Message:"Run gia terminato"}
+_ = transitionRunState(r.Status, Skipped) !! _ => return ActionRes{Ok:false,Message:"Run non saltabile nello stato " + string(r.Status)}, nil
+r.Status = Skipped
+r.ErrorCategory = "NONE"
+r.ErrorLog = "Skipped by user"
+_, _ = SaveEvalRun(r)
+R ActionRes{Ok:true,Count:1,Message:fmt.Sprintf("Run #%d skippato", r.Id)}
+}
+
+F apiRetryFailed(req:RetryFailedReq)->?ActionRes{
+if req.MaxRetries > 0 { queueMu.Lock(); queueMaxRetries = req.MaxRetries; queueMu.Unlock() }
+runs := ListEvalRun("status='Failed' ORDER BY id ASC") ?? []EvalRun{}
+if req.RunId > 0 {
+	if single, err := GetEvalRun(req.RunId); err == nil {
+		runs = []EvalRun{single}
+	} else {
+		runs = []EvalRun{}
+	}
+}
+cnt := 0
+touchedModels := map[int]bool{}
+for _, r := range runs {
+	if r.Archived { continue }
+	if req.RunId > 0 && r.Id != req.RunId { continue }
+	if req.ModelId > 0 && r.ModelId != req.ModelId { continue }
+	if strings.TrimSpace(req.DuelId) != "" && r.DuelId != strings.TrimSpace(req.DuelId) { continue }
+	moveRun(&r, Queued)
+	r.TargetLang = ? req.ForceStrict => "dens_strict"
+	r.Attempts = 0
+	r.PassAt1 = false
+	r.PassFinal = false
+	r.PromptTokens = 0
+	r.CachedTokens = 0
+	r.CompletionTokens = 0
+	r.TotalTokens = 0
+	r.CodeTokensEst = 0
+	r.ThinkingTokensEst = 0
+	r.LlmLatencyMs = 0
+	r.VerifyLatencyMs = 0
+	r.TotalDurationMs = 0
+	r.RuntimeMs = 0.0
+	r.ErrorCategory = "NONE"
+	r.ErrorLog = ""
+	r.GeneratedCode = ""
+	r.CodeLines = 0
+	r.CodeChars = 0
+	if _, err := SaveEvalRun(r); err == nil {
+		cnt++
+		touchedModels[r.ModelId] = true
+	}
+}
+for mid := range touchedModels {
+	queueMu.Lock()
+	activeModels[mid] = true
+	queueMu.Unlock()
+	if mdl, err := GetProviderModel(mid); err == nil { ensureLaneWorker(modelLane(mdl)) }
+}
+R ActionRes{Ok:true,Count:cnt,Message:fmt.Sprintf("Rimessi in coda %d run falliti", cnt)}
+}
+
+F startSingleTaskDuel(req:DuelReq)->?DuelStartRes{
+req.Validate()!
+FAIL len(req.ModelIds) == 0 || len(req.Modes) == 0 "seleziona almeno 1 modello e 1 linguaggio"
+tsk := getHarnessTask(req.TaskCode)!
+queueMu.Lock()
+queueMaxRetries = req.MaxRetries
+queueMu.Unlock()
+duelID := "D-" + time.Now().Format("20060102-150405")
+now := time.Now().UTC().Format(time.RFC3339)
+totalCreated := 0
+lanesToStart := map[string]bool{}
+for _, mid := range req.ModelIds {
+	mdl := GetProviderModel(mid) !! _ => continue
+	queueMu.Lock()
+	activeModels[mdl.Id] = true
+	queueMu.Unlock()
+	lanesToStart[modelLane(mdl)] = true
+	for _, lang := range req.Modes {
+		r := EvalRun{DuelId:duelID,Timestamp:now,ModelId:mdl.Id,ModelName:mdl.Name,TaskCode:tsk.Code,TargetLang:lang,Status:Queued,ErrorCategory:"NONE"}
+		if _, err := SaveEvalRun(r); err == nil { totalCreated++ }
+	}
+}
+FAIL totalCreated == 0 "nessuna combinazione valida"
+for lane := range lanesToStart { ensureLaneWorker(lane) }
+R DuelStartRes{DuelId:duelID,TaskCode:tsk.Code,TotalRuns:totalCreated,Status:"STARTED"}
+}
+
+F addRun(xs:[]EvalRun,r:EvalRun)->[]EvalRun{
+xs += r
+R xs
+}
+
+F generateMarkdownReport(duel_id:s)->s{
+runs := listEvalRunsDB(duel_id)
+sb := strings.Builder{}
+sb.WriteString("# Dens Eval Harness (v2 — Hidden External Tests & Runtime Speed)\n\n")
+scopeLine := ? duel_id != "" => fmt.Sprintf("- **Duel ID:** `%s`\n", duel_id) | _ => "- **Scope:** All Recorded Hidden-Harness Duels\n"
+sb.WriteString(scopeLine)
+sb.WriteString(fmt.Sprintf("- **Generated:** %s | **Total Runs:** %d\n\n", time.Now().Format("2006-01-02 15:04:05"), len(runs)))
+groups := map[string][]EvalRun{}
+keys := []string{}
+for _, r := range runs {
+	k := r.ModelName + "||" + r.TargetLang
+	_, ex := groups[k]
+	keys = addOpIf(keys, !ex, k)
+	groups[k] = addRun(groups[k], r)
+}
+sort.Strings(keys)
+sb.WriteString("## Comparative Matrix (Model x Language)\n\n| Model | Language | Runs | Hidden Pass@1 | Hidden Pass@k | Avg Code Tok | Avg Total Tok | **Total Tok / Pass** | Macro Usage | Avg AI Time | Avg Runtime (ms) |\n|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n")
+for _, k := range keys {
+	parts := strings.SplitN(k, "||", 2)
+	gr := groups[k]
+	n := float64(len(gr))
+	p1 := gr | ?(.passAt1) | count
+	pf := gr | ?(.passFinal) | count
+	sumCode := gr | @(.codeTokensEst) | sum
+	sumTot := gr | @(.totalTokens) | sum
+	sumLlm := gr | @(.llmLatencyMs) | sum
+	tokPerPass := ? pf > 0 => fmt.Sprintf("**%.0f**", float64(sumTot)/float64(pf)) | _ => "N/A"
+	mCnt := gr | ?(.superOpsUsed != "" && .superOpsUsed != "none" && .superOpsUsed != "-") | count
+	macroStr := ? strings.HasPrefix(parts[1], "dens_") => fmt.Sprintf("%.0f%% (%d/%d)", float64(mCnt)/n*100.0, mCnt, len(gr)) | _ => "-"
+	rtSum := gr | ?(.passFinal && .runtimeMs > 0) | @(.runtimeMs) | sum
+	rtCnt := gr | ?(.passFinal && .runtimeMs > 0) | count
+	rtStr := ? rtCnt > 0 => fmt.Sprintf("**%.3f ms**", rtSum/float64(rtCnt)) | pf > 0 => "**<0.5 ms**" | _ => "-"
+	sb.WriteString(fmt.Sprintf("| %s | `%s` | %d | **%.1f%%** | **%.1f%%** | **%.0f** | %.0f | %s | %s | %.0f ms | %s |\n", parts[0], parts[1], len(gr), float64(p1)/n*100.0, float64(pf)/n*100.0, float64(sumCode)/n, float64(sumTot)/n, tokPerPass, macroStr, float64(sumLlm)/n, rtStr))
+}
+R sb.String()
+}
+
+F generateCSVReport(duel_id:s)->s{
+runs := listEvalRunsDB(duel_id)
+var buf bytes.Buffer
+w := csv.NewWriter(&buf)
+_ = w.Write([]string{"id","duel_id","timestamp","model_name","task_code","target_lang","status","prompt_tokens","cached_tokens","completion_tokens","code_tokens_est","thinking_tokens_est","total_tokens","super_ops_used","llm_latency_ms","verify_latency_ms","runtime_ms","pass_at_1","pass_final","attempts","error_category","code_lines","code_chars"})
+for _, r := range runs {
+	_ = w.Write([]string{strconv.Itoa(r.Id),r.DuelId,r.Timestamp,r.ModelName,r.TaskCode,r.TargetLang,string(r.Status),strconv.Itoa(r.PromptTokens),strconv.Itoa(r.CachedTokens),strconv.Itoa(r.CompletionTokens),strconv.Itoa(r.CodeTokensEst),strconv.Itoa(r.ThinkingTokensEst),strconv.Itoa(r.TotalTokens),r.SuperOpsUsed,strconv.Itoa(r.LlmLatencyMs),strconv.Itoa(r.VerifyLatencyMs),fmt.Sprintf("%.3f", r.RuntimeMs),strconv.FormatBool(r.PassAt1),strconv.FormatBool(r.PassFinal),strconv.Itoa(r.Attempts),r.ErrorCategory,strconv.Itoa(r.CodeLines),strconv.Itoa(r.CodeChars)})
+}
+w.Flush()
+R buf.String()
+}
+
+F apiManualSubmit(req:ManualSubmitReq)->?EvalRun{
+req.Validate()!
+r := GetEvalRun(req.RunId)!
+if r.Status == Passed || r.Status == Failed || r.Status == Skipped { moveRun(&r, Queued) }
+if r.Status != Verifying { moveRun(&r, Verifying) }
+rawCode := ? !strings.Contains(req.Code, "```") => "```\n" + req.Code + "\n```" | _ => req.Code
+vres := verifyHiddenHarness(r.TaskCode, r.TargetLang, rawCode)
+r.Attempts = ? req.Attempts < 1 => 1 | _ => req.Attempts
+r.PromptTokens = req.PromptTokens
+r.CachedTokens = req.CachedTokens
+r.CompletionTokens = req.CompletionTokens
+r.TotalTokens = req.PromptTokens + req.CompletionTokens
+r.LlmLatencyMs = req.LlmLatencyMs
+r.VerifyLatencyMs = vres.LatencyMs
+r.TotalDurationMs = req.LlmLatencyMs + vres.LatencyMs
+r.RuntimeMs = vres.RuntimeMs
+r.GeneratedCode = vres.Code
+r.SuperOpsUsed = detectDensSuperOps(r.TargetLang, vres.Code)
+r.DensLinePct = calcDensLinePct(r.TargetLang, vres.Code)
+r.CodeChars = len(vres.Code)
+r.CodeTokensEst = int(math.Round(float64(len(vres.Code)) / 3.8))
+r.CompletionTokens = ? r.CompletionTokens == 0 => r.CodeTokensEst
+r.TotalTokens = r.PromptTokens + r.CompletionTokens
+r.ThinkingTokensEst = thinkTokens(r.TotalTokens, r.PromptTokens, r.CompletionTokens, r.CodeTokensEst)
+r.CodeLines = ? strings.TrimSpace(vres.Code) != "" => len(strings.Split(strings.TrimSpace(vres.Code), "\n"))
+r.ErrorCategory = vres.Category
+r.ErrorLog = vres.Log
+r.PassFinal = vres.Ok
+r.PassAt1 = vres.Ok && r.Attempts == 1
+nextSt := ? vres.Ok => Passed | _ => Failed
+moveRun(&r, nextSt)
+saved := SaveEvalRun(r)!
+R saved
+}
+
+F apiTestModel(req:TestConnReq)->?TestConnRes{
+req.Validate()!
+pm := ProviderModel{Id:req.Id,Name:req.Name,ProviderType:req.ProviderType,BaseUrl:req.BaseUrl,ModelId:req.ModelId,ApiKey:req.ApiKey,Temperature:0.0}
+existing := GetProviderModel(req.Id) ?? pm
+pm = ? req.Id > 0 && strings.TrimSpace(req.ApiKey) == "" => existing
+resp := callLLMProvider(pm, "Reply with the single word OK.", "Ping")
+R resp.ErrMsg != "" => TestConnRes{Ok:false,LatencyMs:resp.LatencyMs,Model:pm.ModelId,Error:resp.ErrMsg}
+R TestConnRes{Ok:true,LatencyMs:resp.LatencyMs,Model:pm.ModelId,Reply:strings.TrimSpace(resp.Text)}
+}
+
+HTTP G / serveUI as text/html
+HTTP G /api/runtimes detectLocalRuntimes
+HTTP G /api/models listProviderModelsMasked
+HTTP P /api/models/save saveProviderModel
+HTTP D /api/models/delete deleteProviderByID
+HTTP P /api/models/test apiTestModel
+HTTP G /api/tasks listHarnessTasks
+HTTP G /api/runs listEvalRunsDB
+HTTP P /api/eval/duel startSingleTaskDuel
+HTTP P /api/eval/submit apiManualSubmit
+HTTP G /api/queue/state apiQueueState
+HTTP P /api/queue/toggle apiQueueToggle
+F apiArchiveRuns(req:ArchiveReq)->?ActionRes{
+val := 0
+if req.Archived { val = 1 }
+var res sql.Result
+var err error
+if req.RunId > 0 {
+	res, err = evalDB.Exec("UPDATE eval_runs SET archived=? WHERE id=?", val, req.RunId)
+} else if strings.TrimSpace(req.DuelId) != "" {
+	res, err = evalDB.Exec("UPDATE eval_runs SET archived=? WHERE duelId=?", val, strings.TrimSpace(req.DuelId))
+} else if req.MaxId > 0 {
+	res, err = evalDB.Exec("UPDATE eval_runs SET archived=? WHERE id<=?", val, req.MaxId)
+} else {
+	return ActionRes{Ok:false,Message:"Specifica runId, duelId o maxId"}, nil
+}
+if err != nil { return ActionRes{}, err }
+aff64 := res.RowsAffected() ?? 0
+aff := int(aff64)
+R ActionRes{Ok:true,Count:aff,Message:fmt.Sprintf("Aggiornati %d run (archived=%v)", aff, req.Archived)}
+}
+
+HTTP P /api/eval/skip apiSkipRun
+HTTP P /api/eval/archive apiArchiveRuns
+HTTP P /api/eval/retry_failed apiRetryFailed
+HTTP G /api/eval/export/md generateMarkdownReport as text/markdown
+HTTP G /api/eval/export/csv generateCSVReport as text/csv
+
+F main(){
+port := flag.Int("port", 8096, "HTTP port")
+host := flag.String("host", "127.0.0.1", "Bind address. Use 0.0.0.0 only on a trusted network: the API runs submitted code")
+dbPath := flag.String("db", "dens_eval_harness.db", "SQLite DB path")
+rootDir := flag.String("root", ".", "Dens repository root")
+flag.Parse()
+densRoot = *rootDir
+_ = initEvalDB(*dbPath) !! e => { fmt.Println("DB error:", e); os.Exit(1) }
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+fmt.Printf("Dens Eval Harness v2 (Hidden Tests + Runtime Speed) -> http://%s:%d (db: %s)\n", *host, *port, *dbPath)
+if *host != "127.0.0.1" && *host != "localhost" { fmt.Println("WARNING: the harness API executes submitted code; it is now reachable from the network.") }
+http.ListenAndServe(fmt.Sprintf("%s:%d", *host, *port), mux) !! e => { fmt.Println("Server error:", e); os.Exit(1) }
+}
+
+TEST evalHarnessE2E{
+parseRuntimeMs("PASS\nRUNTIME_MS=12.345\nok") == 12.345
+normalizeDensModule("M custom\nF x()->i{ R 1 }") == "M eval\nF x()->i{ R 1 }"
+tmpDB := filepath.Join(t.TempDir(), "eval_test.db")
+if _, err := initEvalDB(tmpDB); err != nil { t.Fatalf("init db: %v", err) }
+defer evalDB.Close()
+tasks := listHarnessTasks()
+if len(tasks) < 5 { t.Fatalf("expected >=5 harness tasks, got %d", len(tasks)) }
+pyAtt := 0
+mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	msgs, _ := body["messages"].([]any)
+	sysTxt := ""
+	if len(msgs) > 0 { if m0, ok := msgs[0].(map[string]any); ok { sysTxt, _ = m0["content"].(string) } }
+	w.Header().Set("Content-Type", "application/json")
+	if strings.Contains(sysTxt, "Python") {
+		pyAtt++
+		code := "```python\ndef calc_discount(amount, tier, is_vip):\n    return 0.0\n```"
+		if pyAtt >= 2 {
+			code = "```python\ndef calc_discount(amount: float, tier: str, is_vip: bool) -> float:\n    if amount < 0:\n        raise ValueError('neg')\n    rate = {'GOLD': 0.20, 'SILVER': 0.10, 'BRONZE': 0.05}.get(tier, 0.0)\n    if amount >= 1000.0:\n        rate += 0.05\n    elif amount >= 500.0:\n        rate += 0.02\n    if is_vip:\n        rate += 0.05\n    rate = min(rate, 0.35)\n    return round(amount * (1.0 - rate), 2)\n```"
+		}
+		_ = json.NewEncoder(w).Encode(J.obj("choices", J.arr(J.obj("message", J.obj("content", code))), "usage", J.obj("prompt_tokens", 120, "completion_tokens", 80, "total_tokens", 200)))
+		return
+	}
+	densCode := "```dens\nM wrong_name\nF calcDiscount(amount:f,tier:s,isVip:b)->?f{\nif amount < 0 { return 0, err" + "ors.New(\"negative amount\") }\nrate := 0.0\nif tier == \"GOLD\" { rate = 0.20 } else if tier == \"SILVER\" { rate = 0.10 } else if tier == \"BRONZE\" { rate = 0.05 }\nif amount >= 1000.0 { rate += 0.05 } else if amount >= 500.0 { rate += 0.02 }\nif isVip { rate += 0.05 }\nif rate > 0.35 { rate = 0.35 }\nR ma" + "th.Round(amount*(1.0-rate)*100)/100\n}\n```"
+	_ = json.NewEncoder(w).Encode(J.obj("choices", J.arr(J.obj("message", J.obj("content", densCode))), "usage", J.obj("prompt_tokens", 800, "completion_tokens", 70, "total_tokens", 870)))
+}))
+defer mockSrv.Close()
+mdl, err := saveProviderModel(ProviderModel{Name:"Mock-Eval",ProviderType:"openai_compat",BaseUrl:mockSrv.URL,ModelId:"mock-eval",ApiKey:"k",Temperature:0.0,Enabled:true})
+if err != nil { t.Fatalf("save model: %v", err) }
+savedMdl, _ := GetProviderModel(mdl.Id)
+t01, err := getHarnessTask("H01_DISCOUNT_GUARD")
+if err != nil { t.Fatalf("get task: %v", err) }
+rPy, _ := SaveEvalRun(EvalRun{DuelId:"D-TEST",Timestamp:"2026-12-14T09:00:00Z",ModelId:savedMdl.Id,ModelName:savedMdl.Name,TaskCode:t01.Code,TargetLang:"python",Status:Queued,ErrorCategory:"NONE"})
+rPy = executeEvalLifecycle(rPy, savedMdl, t01, 3, "spec")
+if rPy.Status != Passed || rPy.PassAt1 || !rPy.PassFinal || rPy.Attempts != 2 || rPy.RuntimeMs <= 0 { t.Fatalf("python hidden harness mismatch: %+v", rPy) }
+if findDensBinary() != "" {
+	rDn, _ := SaveEvalRun(EvalRun{DuelId:"D-TEST",Timestamp:"2026-12-14T09:00:01Z",ModelId:savedMdl.Id,ModelName:savedMdl.Name,TaskCode:t01.Code,TargetLang:"dens_few_shot",Status:Queued,ErrorCategory:"NONE"})
+	rDn = executeEvalLifecycle(rDn, savedMdl, t01, 3, "spec")
+	if rDn.Status != Passed || !rDn.PassAt1 || rDn.Attempts != 1 || !strings.Contains(rDn.ErrorLog, "RUNTIME_MS=") { t.Fatalf("dens hidden harness mismatch: %+v", rDn) }
+}
+}
+
+TEST harnessUnits{
+if h := densHints("M eval\nF a(x:s)->?s{\nOrderSt.validate(x)!\nR 'OK'\n}", ""); !strings.Contains(h, "on a VALUE") || !strings.Contains(h, "double quotes") { t.Fatalf("hints1: %s", h) }
+if h := densHints("M eval\nI idCounter=0\nVAR m:map[int]T={}\nF reset()m={};idCounter=0", "unrecognized Dens directive"); !strings.Contains(h, "only for imports") || !strings.Contains(h, "typed literal") || !strings.Contains(h, "F body") || !strings.Contains(h, "Top-level") { t.Fatalf("hints2: %s", h) }
+if h := densHints("M eval\nF s(xs:[]T)->(f,i){\nR xs | ?(.ok) | @(.k=='E'?(.a*2):(.a)) | sum, len\n}", ""); !strings.Contains(h, "ternary") || !strings.Contains(h, "ONE value") { t.Fatalf("hints3: %s", h) }
+if h := densHints("M eval\nF p(n:i)->b{\nR (seq(2,n) | ?(n%_==0) | count)==0\n}", "illegal character U+003F"); !strings.Contains(h, "seq()") || !strings.Contains(h, "reached Go code") { t.Fatalf("hints4: %s", h) }
+if h := densHints("M eval\nT A(x:i[1..5]) err=\"V\"\nFSM S(A->B) err=\"C\"\nF f(x:s)->?s{\nfrom := S(x)\nfrom.CanTransition(B)!\nn := parseN(x) ?? 0\nlbl := ? n>2=>\"big\" | _=>\"small\"\nR lbl\n}\nF g(xs:[]A)->i{\nR xs | ?(.x>1) | count\n}", ""); h != "" { t.Fatalf("false positive on valid code: %s", h) }
+hintsFor("go", "x ? a : b", "")==""
+detectDensSuperOps("go", "x := ? a=>b") == "-"
+detectDensSuperOps("dens_few_shot", "M eval\nF f(x:i)->i{\nR x\n}") == "none"
+detectDensSuperOps("dens_few_shot", "M eval\nF c(n:i)->i{\nR n\n}\nF b(xs:[]i,w:i)->[]i{\nR par(w) xs | c\n}") == "par"
+if got := detectDensSuperOps("dens_zero_shot", "FSM S(A->B) err=\"CONFLICT\"\nT L(sku:s[nonempty],q:i[1..9]) err=\"VALIDATION\"\nF f(xs:[]L)->?i{\nr := ? len(xs)>0=>1 | _=>0\nv := xs | @(.q) | sum(i)\ng()!\nR v + r\n}"); got != "guard,pipe,rail,fsm,constraint,errcode" { t.Fatalf("detectDensSuperOps: got %q, want %q", got, "guard,pipe,rail,fsm,constraint,errcode") }
+if got := detectDensSuperOps("dens_x", "F f()->s{\nR \"a => b | ?(x) par( ?? FSM \"\n}"); got != "none" { t.Fatalf("detectDensSuperOps: got %q, want %q", got, "none") }
+if got := detectDensSuperOps("dens_x", "T Line(sku:s,items:[]Item)\nF f(a:Inv)->Inv{\na.St = ? a.N>2=>\"FULL\" | _=>\"OPEN\"\nx := y ?? 0\nR a\n}"); got != "guard,rail" { t.Fatalf("detectDensSuperOps: got %q, want %q", got, "guard,rail") }
+thinkTokens(20840, 4630, 2083, 1498) == 14712
+thinkTokens(870, 800, 70, 60) == 10
+thinkTokens(100, 80, 10, 50) == 0
+rr := EvalRun{Id: 1, Status: Queued}
+moveRun(&rr, Running)
+moveRun(&rr, Verifying)
+moveRun(&rr, Passed)
+if rr.Status != Passed || rr.ErrorLog != "" { t.Fatalf("legal path must not log: %+v", rr) }
+moveRun(&rr, Running)
+if rr.Status != Running || !strings.Contains(rr.ErrorLog, "invalid RunState transition") { t.Fatalf("illegal transition must be recorded: %q", rr.ErrorLog) }
+Failed.CanTransition(Queued)!ok
+Skipped.CanTransition(Queued)!ok
+Queued.CanTransition(Verifying)!ok
+Verifying.CanTransition(Skipped)!err
+Passed.CanTransition(Running)!err
+}

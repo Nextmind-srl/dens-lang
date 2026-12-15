@@ -1,0 +1,93 @@
+M main
+// RealWorld (Conduit) API in Dens - in-memory state, every route serialized by [lock].
+
+T User(id:s,username:s,email:s,hash:s,bio:s,image:s)
+T Article(id:i,slug:s,title:s,description:s,body:s,tags:[]s,authorId:s,createdAt:s,updatedAt:s,favBy:{s:b})
+T Comment(id:i,articleId:i,authorId:s,body:s,createdAt:s,updatedAt:s)
+
+VAR users:map[string]*User=map[string]*User{}
+VAR userByName:map[string]string=map[string]string{}
+VAR userByEmail:map[string]string=map[string]string{}
+VAR follows:map[string]bool=map[string]bool{}
+VAR articles:[]*Article
+VAR bySlug:map[string]*Article=map[string]*Article{}
+VAR comments:[]*Comment
+VAR nextId:int
+VAR lastStamp:string
+VAR reEmail:*regexp.Regexp=regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
+VAR reNonWord:*regexp.Regexp=regexp.MustCompile(`[^\p{L}\p{N}]+`)
+
+F init(){
+HTTPErrorBody = errorBody
+AuthCheck = knownUser
+AUTH.setSecret(os.Getenv("JWT_SECRET"))
+}
+
+// handlers fail with "field: message" -> {"errors": {"field": ["message"]}}
+F errorBody(status:i,msg:s)->any{
+field, text, ok := strings.Cut(msg, ": ")
+field = ? !ok && status == 401 => "token" | !ok => "body" | _ => field
+text = ? msg == "missing token" => "is missing" | !ok && status == 401 => "is invalid" | !ok => msg | _ => text
+R J.obj("errors", J.obj(field, []string{text}))
+}
+
+F knownUser(ctx:ReqCtx)->?{
+FAIL users[ctx.UserId] == nil 401 "token: is invalid"
+R nil
+}
+
+F newId()->i{
+nextId++
+R nextId
+}
+
+F stamp()->s{
+now := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+now = ? now <= lastStamp => time.Now().UTC().Add(time.Millisecond).Format("2006-01-02T15:04:05.000Z")
+lastStamp = now
+R now
+}
+
+F nullable(s:s)->any{
+R s == "" => nil
+R s
+}
+
+F hashPw(pw:s)->s{
+R fmt.Sprintf("%x", sha256.Sum256([]byte("conduit:" + pw)))
+}
+
+F atoiOr(s:s,def:i)->i{
+n, err := strconv.Atoi(s)
+R err != nil || n < 0 => def
+R n
+}
+
+F slugify(title:s)->s{
+R strings.Trim(reNonWord.ReplaceAllString(strings.ToLower(title), "-"), "-")
+}
+
+F uniq(xs:[]s)->[]s{
+seen := map[string]bool{"": true}
+out := []string{}
+for _, x := range xs {
+out = ? !seen[x] => append(out, x)
+seen[x] = true
+}
+R out
+}
+
+F profileView(u:*User,viewer:s)->{s:any}{
+R J.obj("username", u.Username, "bio", nullable(u.Bio), "image", nullable(u.Image), "following", follows[viewer+">"+u.Id])
+}
+
+F articleView(a:*Article,viewer:s,full:b)->{s:any}{
+m := J.obj("slug", a.Slug, "title", a.Title, "description", a.Description, "body", a.Body, "tagList", a.Tags, "createdAt", a.CreatedAt, "updatedAt", a.UpdatedAt, "favorited", a.FavBy[viewer], "favoritesCount", len(a.FavBy), "author", profileView(users[a.AuthorId], viewer))
+R full => m
+delete(m, "body")
+R m
+}
+
+F commentView(c:*Comment,viewer:s)->{s:any}{
+R J.obj("id", c.Id, "createdAt", c.CreatedAt, "updatedAt", c.UpdatedAt, "body", c.Body, "author", profileView(users[c.AuthorId], viewer))
+}

@@ -1,0 +1,126 @@
+{
+ "code": {
+  "Dens": {
+   "files": 5,
+   "lines": 311,
+   "chars": 11139,
+   "tokens": 3426
+  },
+  "Go (stdlib)": {
+   "files": 1,
+   "lines": 586,
+   "chars": 18500,
+   "tokens": 5470
+  },
+  "FastAPI (same design)": {
+   "files": 1,
+   "lines": 307,
+   "chars": 14092,
+   "tokens": 3702
+  },
+  "FastAPI reference (nsidnev, Postgres)": {
+   "files": 75,
+   "lines": 1987,
+   "chars": 73183,
+   "tokens": 15293
+  }
+ },
+ "manual_tokens": 3940,
+ "context": {
+  "Dens": {
+   "tokens": 965,
+   "how": "dens context examples/realworld createArticle"
+  },
+  "Go (stdlib)": {
+   "tokens": 1130,
+   "how": "ctxgo.go (go/ast transitive closure)"
+  },
+  "FastAPI (same design)": {
+   "tokens": 1085,
+   "how": "ctxpy.py (ast transitive closure)"
+  }
+ },
+ "load": {
+  "Dens": {
+   "cold_start_ms": 14.6,
+   "scenarios": {
+    "GET /api/articles": {
+     "rps": 11560.97,
+     "p50_ms": 3.96,
+     "p95_ms": 9.09,
+     "p99_ms": 14.4,
+     "errors": 0
+    },
+    "GET /api/tags": {
+     "rps": 38537.1,
+     "p50_ms": 0.95,
+     "p95_ms": 3.32,
+     "p99_ms": 5.15,
+     "errors": 0
+    },
+    "POST /api/articles": {
+     "rps": 20705.1,
+     "p50_ms": 1.82,
+     "p95_ms": 6.46,
+     "p99_ms": 8.39,
+     "errors": 0
+    }
+   },
+   "peak_rss_mb": 47.2
+  },
+  "Go (stdlib)": {
+   "cold_start_ms": 8.4,
+   "scenarios": {
+    "GET /api/articles": {
+     "rps": 10940.72,
+     "p50_ms": 4.13,
+     "p95_ms": 10.88,
+     "p99_ms": 16.78,
+     "errors": 0
+    },
+    "GET /api/tags": {
+     "rps": 41919.15,
+     "p50_ms": 0.92,
+     "p95_ms": 3.15,
+     "p99_ms": 4.96,
+     "errors": 0
+    },
+    "POST /api/articles": {
+     "rps": 21306.35,
+     "p50_ms": 1.83,
+     "p95_ms": 6.67,
+     "p99_ms": 9.37,
+     "errors": 0
+    }
+   },
+   "peak_rss_mb": 46.1
+  },
+  "FastAPI (same design)": {
+   "cold_start_ms": 410.6,
+   "scenarios": {
+    "GET /api/articles": {
+     "rps": 1166.81,
+     "p50_ms": 42.32,
+     "p95_ms": 51.29,
+     "p99_ms": 61.59,
+     "errors": 0
+    },
+    "GET /api/tags": {
+     "rps": 3240.09,
+     "p50_ms": 15.04,
+     "p95_ms": 19.06,
+     "p99_ms": 24.15,
+     "errors": 0
+    },
+    "POST /api/articles": {
+     "rps": 2323.43,
+     "p50_ms": 21.0,
+     "p95_ms": 27.08,
+     "p99_ms": 39.16,
+     "errors": 0
+    }
+   },
+   "peak_rss_mb": 85.3
+  }
+ }
+}

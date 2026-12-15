@@ -1,0 +1,91 @@
+M main
+
+F userById(id:i)->*User{
+xs := users | ?(.id == id)
+R ? len(xs) > 0 => xs[0] | _ => nil
+}
+
+F userByName(name:s)->*User{
+xs := users | ?(.username == name)
+R ? len(xs) > 0 => xs[0] | _ => nil
+}
+
+F viewer(ctx:ReqCtx)->*User{
+tok := strings.TrimPrefix(ctx.Headers["Authorization"], "Token ")
+c := AUTH.verify(tok, secret) ?? ReqCtx{}
+id := strconv.Atoi(c.UserId) ?? 0
+R userById(id)
+}
+
+F needUser(ctx:ReqCtx)->?*User{
+u := viewer(ctx)
+FAIL u == nil 401 "token: is missing"
+R u
+}
+
+F findArticle(slug:s)->?*Article{
+xs := articles | ?(.slug == slug)
+FAIL len(xs) == 0 404 "article: not found"
+R xs[0]
+}
+
+F isFollowing(viewerId:i,id:i)->b{
+R (follows | ?(.follower == viewerId && .followee == id) | count) > 0
+}
+
+F profileOf(u:*User,v:*User)->any{
+R map[string]any{"username": u.Username, "bio": nullable(u.Bio), "image": nullable(u.Image), "following": v != nil && isFollowing(v.Id, u.Id)}
+}
+
+F userView(u:*User)->any{
+R J.obj("user", map[string]any{"username": u.Username, "email": u.Email, "bio": nullable(u.Bio), "image": nullable(u.Image), "token": AUTH.sign(strconv.Itoa(u.Id), "user", "", secret)})
+}
+
+F articleOf(a:*Article,v:*User,full:b)->any{
+m := map[string]any{"slug": a.Slug, "title": a.Title, "description": a.Description, "tagList": a.Tags, "createdAt": a.CreatedAt, "updatedAt": a.UpdatedAt, "favorited": v != nil && slices.Contains(a.Favs, v.Id), "favoritesCount": len(a.Favs), "author": profileOf(userById(a.AuthorId), v)}
+m["body"] = ? full => any(a.Body) | _ => nil
+R ? full => m | _ => withoutBody(m)
+}
+
+F withoutBody(m:map[string]any)->any{
+delete(m, "body")
+R m
+}
+
+F articlesView(xs:[]*Article,v:*User,limit:i,offset:i)->any{
+total := len(xs)
+from := min(offset, total)
+page := xs[from:min(from+limit, total)]
+views := page | @(articleOf(., v, false))
+R map[string]any{"articles": views, "articlesCount": total}
+}
+
+F commentOf(c:*Comment,v:*User)->any{
+R map[string]any{"id": c.Id, "body": c.Body, "createdAt": c.CreatedAt, "updatedAt": c.UpdatedAt, "author": profileOf(userById(c.AuthorId), v)}
+}
+
+F paging(ctx:ReqCtx)->(i,i){
+limit := strconv.Atoi(ctx.Query["limit"]) ?? 20
+offset := strconv.Atoi(ctx.Query["offset"]) ?? 0
+R max(limit, 0), max(offset, 0)
+}
+
+F newestFirst(xs:[]*Article)->[]*Article{
+out := slices.Clone(xs)
+slices.Reverse(out)
+R out
+}
+
+F slugify(title:s,id:i)->s{
+words := strings.Fields(strings.ToLower(title))
+R strings.Join(words, "-") + "-" + strconv.Itoa(id)
+}
+
+F validEmail(email:s)->b{
+c := Creds{Email: email}
+R c.Validate() == nil
+}
+
+F tagList(in:s)->[]s{
+R append([]string{}, J.strs(in, "tagList")...)
+}

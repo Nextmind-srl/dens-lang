@@ -1,0 +1,60 @@
+M main
+T User(id:i,username:s,email:s,password:s,bio:s,image:s)
+T Article(id:i,slug:s,title:s,description:s,body:s,tags:[]s,authorId:i,createdAt:s,updatedAt:s)
+T Comment(id:i,articleId:i,authorId:i,body:s,createdAt:s,updatedAt:s)
+
+VAR secret:s="dev-secret"
+VAR users:[]*User
+VAR articles:[]*Article
+VAR comments:[]*Comment
+VAR favs:map[string]bool=map[string]bool{}
+VAR follows:map[string]bool=map[string]bool{}
+VAR nextId:i=0
+
+F newId()->i{
+nextId++
+R nextId
+}
+
+F now()->s{
+R time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+}
+
+F pairKey(a:i,b:i)->s{
+R strconv.Itoa(a) + ":" + strconv.Itoa(b)
+}
+
+F nullable(v:s)->any{
+R ? v == "" => nil | _ => v
+}
+
+F validEmail(e:s)->b{
+R regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`).MatchString(e)
+}
+
+F slugify(title:s)->s{
+low := strings.ToLower(title)
+parts := regexp.MustCompile(`[^a-z0-9]+`).Split(low, -1)
+R strings.Trim(strings.Join(parts, "-"), "-")
+}
+
+F userById(id:i)->*User{
+xs := users | ?(.id == id)
+R ? len(xs) == 0 => nil | _ => xs[0]
+}
+
+F userByName(name:s)->*User{
+xs := users | ?(.username == name)
+R ? len(xs) == 0 => nil | _ => xs[0]
+}
+
+F favCount(a:*Article)->i{
+R len(favs) == 0 => 0
+n := 0
+for k, v := range favs {
+if v && strings.HasSuffix(k, ":"+strconv.Itoa(a.Id)) {
+n++
+}
+}
+R n
+}

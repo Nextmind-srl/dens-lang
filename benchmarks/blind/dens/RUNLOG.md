@@ -1,0 +1,1 @@
+- attempt 1: 157/157 passed (first run, after fixing 3 compile errors: ?? on non-error calls, pipeline inside FAIL/guard expressions, missing maps import)

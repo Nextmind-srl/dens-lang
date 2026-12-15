@@ -1,0 +1,52 @@
+# MODULE: HTTP (web APIs)
+
+```text
+HTTP GET|POST|PUT|PATCH|DELETE /api/items/:id handlerFn [auth=*|Admin,Editor] [status=201] [lock] [audit=ACTION] [as text/csv]
+HTTP * [lock]          // options applied to every route of the module
+```
+Generates `RegisterRoutes(mux *http.ServeMux)`. A server: `M main` + `F main(){ mux := http.NewServeMux()` / `RegisterRoutes(mux)` / `log.Fatal(http.ListenAndServe(":"+port, mux)) }`.
+- Handler: `F h(ctx:ReqCtx)->?any` (also `()`, `(body:T)`, `(ctx:ReqCtx, body:T)`; return `R` or `?R`). The result is written as JSON.
+- `ReqCtx`: `UserId`, `Role`, `TenantId`, `Body` are strings; `Params`, `Query`, `Headers` are `map[string]string` (`ctx.Params["id"]`, `ctx.Query["limit"]`).
+- `[auth=*]`: needs `Authorization: Bearer <t>` or `Token <t>` (any valid token, any role), else 401; `[auth=Admin,Editor]` checks the role (403). Without `[auth]` a valid token still fills `ctx.UserId` (optional auth).
+  `AUTH.sign(uid, role, tenant, "")` makes a token (`uid` is a STRING); `AUTH.setSecret(s)`; optional hook `AuthCheck = fn` (`fn(ctx:ReqCtx)->?`).
+- `[status=201]` success code; `[status=204]` sends no body. `[lock]` = one RW lock for all routes (GET read, others write): use it with module `VAR` state.
+- Errors: `FAIL cond 404 "article: not found"` (also 401/403/409/422; computed text: `FAIL cond 422 => k + ": can't be blank"`).
+  Default body `{"error": msg}`; change it with `HTTPErrorBody = fn` (`fn(status:i,msg:s)->any`) inside `F init(){ }`.
+- JSON input/output with `J`: `in := J.sub(ctx.Body, "user")`, `J.str(in, "name")`, `J.str(in, "bio", u.Bio)` (default when the key is ABSENT),
+  `J.strs(in, "tags")` (never nil), `J.int`, `J.bool`, `J.present(in, "k")` (key exists, even null), `J.has` (non-null), `J.path(raw, "a.0.b")`,
+  `J.obj("k", v, ...)` builds a map, `J.encode(v)`.
+
+```text
+M notesapi
+T Note(id:i,title:s,tags:[]s)
+VAR notes:[]Note
+HTTP * [lock]
+HTTP POST /api/notes addNote [auth=*] [status=201]
+HTTP GET /api/notes listNotes
+HTTP DELETE /api/notes/:id delNote [auth=*] [status=204]
+F init(){
+HTTPErrorBody = errBody
+}
+F errBody(status:i,msg:s)->any{
+R J.obj("errors", []string{msg})
+}
+F addNote(ctx:ReqCtx)->?any{
+in := J.sub(ctx.Body, "note")
+title := J.str(in, "title")
+FAIL title == "" 422 "title: can't be blank"
+n := Note{Id: len(notes) + 1, Title: title, Tags: J.strs(in, "tags")}
+notes += n
+R J.obj("note", n)
+}
+F listNotes(ctx:ReqCtx)->any{
+tag := ctx.Query["tag"]
+xs := notes | ?(tag == "" || slices.Contains(.tags, tag))
+R J.obj("notes", xs, "count", len(xs))
+}
+F delNote(ctx:ReqCtx)->?any{
+before := len(notes)
+notes = notes | ?(strconv.Itoa(.id) != ctx.Params["id"])
+FAIL len(notes) == before 404 "note: not found"
+R nil
+}
+```

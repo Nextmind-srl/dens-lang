@@ -1,0 +1,33 @@
+M main
+
+HTTP P /api/articles/:slug/comments addComment [auth=*] [status=201]
+HTTP G /api/articles/:slug/comments listComments
+HTTP D /api/articles/:slug/comments/:id deleteComment [auth=*] [status=204]
+
+F addComment(ctx:ReqCtx)->?any{
+a := articleBySlug(ctx.Params["slug"])!
+body := J.str(ctx.Body, "comment.body")
+FAIL body == "" 422 "body: can't be blank"
+now := stamp()
+c := &Comment{Id: newId(), ArticleId: a.Id, AuthorId: ctx.UserId, Body: body, CreatedAt: now, UpdatedAt: now}
+comments += c
+R J.obj("comment", commentView(c, ctx.UserId))
+}
+
+F listComments(ctx:ReqCtx)->?any{
+a := articleBySlug(ctx.Params["slug"])!
+views := comments | ?(.articleId == a.Id) | @(commentView(., ctx.UserId))
+R J.obj("comments", views)
+}
+
+F deleteComment(ctx:ReqCtx)->?any{
+a := articleBySlug(ctx.Params["slug"])!
+id := atoiOr(ctx.Params["id"], -1)
+i := slices.IndexFunc(comments, func(c *Comment) bool {
+R c.Id == id && c.ArticleId == a.Id
+})
+FAIL i < 0 404 "comment: not found"
+FAIL comments[i].AuthorId != ctx.UserId 403 "comment: forbidden"
+comments = slices.Delete(comments, i, i+1)
+R nil
+}

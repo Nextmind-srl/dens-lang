@@ -1,0 +1,93 @@
+M main
+
+T User(id:i,username:s,email:s,password:s,bio:s,image:s)
+T Article(id:i,slug:s,title:s,description:s,body:s,tagList:[]s,createdAt:ts,updatedAt:ts,authorId:i)
+T Comment(id:i,articleId:i,body:s,createdAt:ts,updatedAt:ts,authorId:i)
+T Follow(follower:i,followee:i)
+T Favorite(userId:i,articleId:i)
+T EmailCheck(email:s[email])
+
+VAR users:[]User
+VAR articles:[]Article
+VAR comments:[]Comment
+VAR follows:[]Follow
+VAR favorites:[]Favorite
+VAR lastId:int
+VAR secret:s="dev-secret"
+VAR slugRe:*regexp.Regexp=regexp.MustCompile("[^a-z0-9]+")
+
+F newId()->i{
+lastId++
+R lastId
+}
+
+F now()->s{
+R time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+}
+
+F nz(v:s)->any{
+R ? v=="" => nil | _ => v
+}
+
+F hashPw(p:s)->s{
+h := sha256.Sum256([]byte(p))
+R hex.EncodeToString(h[:])
+}
+
+F validEmail(e:s)->b{
+R EmailCheck{Email: e}.Validate() == nil
+}
+
+F slugify(title:s)->s{
+R strings.Trim(slugRe.ReplaceAllString(strings.ToLower(title), "-"), "-")
+}
+
+F tagsOf(a:Article)->[]s{
+R ? a.TagList == nil => []string{} | _ => a.TagList
+}
+
+F userId(ctx:ReqCtx)->i{
+n := strconv.Atoi(ctx.UserId) ?? 0
+R n
+}
+
+F userById(id:i)->?User{
+xs := users | ?(.id == id)
+FAIL len(xs) == 0 404 "user: not found"
+R xs[0]
+}
+
+F userByName(name:s)->?User{
+xs := users | ?(.username == name)
+FAIL len(xs) == 0 404 "profile: not found"
+R xs[0]
+}
+
+F isFollowing(viewer:i,target:i)->b{
+n := follows | ?(.follower == viewer && .followee == target) | count
+R n > 0
+}
+
+F profileView(u:User,viewer:i)->any{
+R J.obj("username", u.Username, "bio", nz(u.Bio), "image", nz(u.Image), "following", isFollowing(viewer, u.Id))
+}
+
+F favCount(articleId:i)->i{
+R favorites | ?(.articleId == articleId) | count
+}
+
+F isFavorited(viewer:i,articleId:i)->b{
+n := favorites | ?(.articleId == articleId && .userId == viewer) | count
+R n > 0
+}
+
+F articleView(a:Article,viewer:i,full:b)->any{
+author := userById(a.AuthorId) ?? User{}
+profile := profileView(author, viewer)
+R ? full => J.obj("slug", a.Slug, "title", a.Title, "description", a.Description, "body", a.Body, "tagList", tagsOf(a), "createdAt", a.CreatedAt, "updatedAt", a.UpdatedAt, "favorited", isFavorited(viewer, a.Id), "favoritesCount", favCount(a.Id), "author", profile) | _ => J.obj("slug", a.Slug, "title", a.Title, "description", a.Description, "tagList", tagsOf(a), "createdAt", a.CreatedAt, "updatedAt", a.UpdatedAt, "favorited", isFavorited(viewer, a.Id), "favoritesCount", favCount(a.Id), "author", profile)
+}
+
+F commentView(c:Comment,viewer:i)->any{
+author := userById(c.AuthorId) ?? User{}
+R J.obj("id", c.Id, "body", c.Body, "createdAt", c.CreatedAt, "updatedAt", c.UpdatedAt, "author", profileView(author, viewer))
+}

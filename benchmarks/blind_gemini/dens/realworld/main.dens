@@ -1,0 +1,147 @@
+M main
+
+T EmailCheck(email:s[email])
+
+T User(id:i,username:s,email:s,passHash:s,bio:s,image:s)
+T Article(id:i,slug:s,title:s,description:s,body:s,tagList:[]s,createdAt:ts,updatedAt:ts,authorId:i)
+T Comment(id:i,articleId:i,authorId:i,body:s,createdAt:ts,updatedAt:ts)
+
+VAR jwtSecret:string="conduit-secret-key"
+VAR users:[]User
+VAR articles:[]Article
+VAR comments:[]Comment
+VAR follows:map[string]bool=map[string]bool{}
+VAR favorites:map[string]bool=map[string]bool{}
+VAR nextUserId:int=1
+VAR nextArticleId:int=1
+VAR nextCommentId:int=1
+
+HTTP * [lock]
+
+F init(){
+HTTPErrorBody = errBody
+}
+
+F errBody(status:i,msg:s)->any{
+idx := strings.Index(msg, ": ")
+R idx > 0 => J.obj("errors", J.obj(msg[:idx], []string{msg[idx+2:]}))
+R status == 401 => J.obj("errors", J.obj("token", []string{"is missing"}))
+R J.obj("errors", J.obj("body", []string{msg}))
+}
+
+F main(){
+jwtSecret = os.Getenv("JWT_SECRET") ?? "conduit-secret-key"
+AUTH.setSecret(jwtSecret)
+port := os.Getenv("PORT") ?? "8110"
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+fmt.Println("Conduit server listening on :" + port)
+http.ListenAndServe(":"+port, mux)
+}
+
+F nullStr(v:s)->any{
+R v == "" => nil
+R v
+}
+
+F nowTs()->s{
+R time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+}
+
+F nextTs(prev:s)->s{
+cur := nowTs()
+R cur != prev => cur
+t, err := time.Parse("2006-01-02T15:04:05.000Z", prev)
+R err != nil => cur
+R t.Add(time.Millisecond).UTC().Format("2006-01-02T15:04:05.000Z")
+}
+
+F hashPass(pw:s)->s{
+h := sha256.Sum256([]byte("conduit:" + pw))
+R hex.EncodeToString(h[:])
+}
+
+F viewerId(ctx:ReqCtx)->i{
+uid := strconv.Atoi(ctx.UserId) ?? 0
+R uid > 0 => uid
+raw := ctx.Headers["Authorization"] ?? ctx.Headers["authorization"]
+R raw == "" => 0
+tok := strings.TrimPrefix(raw, "Token ")
+tok = ? tok == raw => strings.TrimPrefix(raw, "Bearer ")
+R tok == raw => 0
+ac, err := AUTH.verify(strings.TrimSpace(tok), jwtSecret)
+R err != nil => 0
+R strconv.Atoi(ac.UserId) ?? 0
+}
+
+F currentUser(ctx:ReqCtx)->?User{
+uid := viewerId(ctx)
+FAIL uid == 0 401 "token: is missing"
+R findUserById(uid)!
+}
+
+F findUserById(id:i)->?User{
+xs := users | ?(.id == id)
+FAIL len(xs) == 0 404 "user: not found"
+R xs[0]
+}
+
+F findUserByName(name:s)->?User{
+xs := users | ?(.username == name)
+FAIL len(xs) == 0 404 "profile: not found"
+R xs[0]
+}
+
+F followKey(followerId:i,followeeId:i)->s{
+R fmt.Sprintf("%d:%d", followerId, followeeId)
+}
+
+F favKey(userId:i,articleId:i)->s{
+R fmt.Sprintf("%d:%d", userId, articleId)
+}
+
+F isFollowing(viewer:i,target:i)->b{
+R viewer == 0 => false
+R follows[followKey(viewer, target)]
+}
+
+F userView(u:User)->any{
+tok := AUTH.sign(strconv.Itoa(u.Id), "user", "", jwtSecret)
+R J.obj("username", u.Username, "email", u.Email, "bio", nullStr(u.Bio), "image", nullStr(u.Image), "token", tok)
+}
+
+F profileView(u:User,viewer:i)->any{
+R J.obj("username", u.Username, "bio", nullStr(u.Bio), "image", nullStr(u.Image), "following", isFollowing(viewer, u.Id))
+}
+
+F cleanTags(raw:[]s)->[]s{
+seen := map[string]bool{}
+out := []string{}
+for _, t := range raw {
+	s := strings.TrimSpace(t)
+	if s != "" && !seen[s] {
+		seen[s] = true
+		out += s
+	}
+}
+sort.Strings(out)
+R out
+}
+
+F makeSlug(title:s,id:i)->s{
+var b strings.Builder
+prevDash := false
+for _, r := range strings.ToLower(title) {
+	if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+		b.WriteRune(r)
+		prevDash = false
+	} else if !prevDash && b.Len() > 0 {
+		b.WriteByte('-')
+		prevDash = true
+	}
+}
+base := strings.Trim(b.String(), "-")
+base = ? base == "" => "article"
+R articles | ?(.slug == base) | count == 0 => base
+R fmt.Sprintf("%s-%d", base, id)
+}

@@ -1,0 +1,333 @@
+M main
+I crypto/sha256,encoding/hex,log,net/http
+T User(id:i,username:s,email:s,password:s,bio:s,image:s,following:[]i)
+T Article(id:i,slug:s,title:s,description:s,body:s,tags:[]s,authorId:i,created:s,updated:s,favs:[]i)
+T Comment(id:i,articleId:i,authorId:i,body:s,created:s,updated:s)
+VAR users:[]*User
+VAR articles:[]*Article
+VAR comments:[]*Comment
+VAR nextId:i
+HTTP * [lock]
+HTTP POST /api/users register [status=201]
+HTTP POST /api/users/login login
+HTTP GET /api/user currentUser
+HTTP PUT /api/user updateUser
+HTTP GET /api/profiles/:username getProfile
+HTTP POST /api/profiles/:username/follow follow
+HTTP DELETE /api/profiles/:username/follow unfollow
+HTTP GET /api/articles listArticles
+HTTP GET /api/articles/feed feed
+HTTP GET /api/articles/:slug getArticle
+HTTP POST /api/articles createArticle [status=201]
+HTTP PUT /api/articles/:slug updateArticle
+HTTP DELETE /api/articles/:slug deleteArticle [status=204]
+HTTP POST /api/articles/:slug/favorite favorite
+HTTP DELETE /api/articles/:slug/favorite unfavorite
+HTTP GET /api/articles/:slug/comments listComments
+HTTP POST /api/articles/:slug/comments addComment [status=201]
+HTTP DELETE /api/articles/:slug/comments/:id deleteComment [status=204]
+HTTP GET /api/tags listTags
+F init(){
+HTTPErrorBody = errBody
+AUTH.setSecret(os.Getenv("JWT_SECRET") ?? "conduit-secret")
+}
+F errBody(status:i,msg:s)->any{
+field, text, _ := strings.Cut(msg, ": ")
+R J.obj("errors", J.obj(field, []string{text}))
+}
+F now()->s{
+R time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+}
+F newId()->i{
+nextId++
+R nextId
+}
+F hash(p:s)->s{
+sum := sha256.Sum256([]byte(p))
+R hex.EncodeToString(sum[:])
+}
+F nul(v:s)->any{
+R v == "" => nil
+R v
+}
+F validEmail(e:s)->b{
+R regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`).MatchString(e)
+}
+F userById(id:i)->*User{
+R users | ?(.id == id) | first
+}
+F viewer(ctx:ReqCtx)->*User{
+id := strconv.Atoi(ctx.UserId) ?? 0
+R userById(id)
+}
+F me(ctx:ReqCtx)->?*User{
+FAIL ctx.UserId == "" 401 "token: is missing"
+u := viewer(ctx)
+FAIL u == nil 401 "token: is invalid"
+R u
+}
+F userJson(u:*User)->any{
+tok := AUTH.sign(strconv.Itoa(u.Id), "user", "", "")
+R J.obj("user", J.obj("username", u.Username, "email", u.Email, "bio", nul(u.Bio), "image", nul(u.Image), "token", tok))
+}
+F profileJson(u:*User,v:*User)->any{
+following := v != nil && slices.Contains(v.Following, u.Id)
+R J.obj("username", u.Username, "bio", nul(u.Bio), "image", nul(u.Image), "following", following)
+}
+F register(ctx:ReqCtx)->?any{
+in := J.sub(ctx.Body, "user")
+username := J.str(in, "username")
+email := J.str(in, "email")
+password := J.str(in, "password")
+FAIL username == "" 422 "username: can't be blank"
+FAIL email == "" 422 "email: can't be blank"
+FAIL password == "" 422 "password: can't be blank"
+FAIL !validEmail(email) 422 "email: is invalid"
+FAIL len(password) < 8 422 "password: is too short (minimum is 8 characters)"
+FAIL users | ?(.username == username) | count > 0 409 "username: has already been taken"
+FAIL users | ?(.email == email) | count > 0 409 "email: has already been taken"
+u := &User{Id: newId(), Username: username, Email: email, Password: hash(password)}
+users += u
+R userJson(u)
+}
+F login(ctx:ReqCtx)->?any{
+in := J.sub(ctx.Body, "user")
+email := J.str(in, "email")
+password := J.str(in, "password")
+FAIL email == "" 422 "email: can't be blank"
+FAIL password == "" 422 "password: can't be blank"
+FAIL !validEmail(email) 422 "email: is invalid"
+u := users | ?(.email == email) | first
+FAIL u == nil || u.Password != hash(password) 401 "credentials: invalid"
+R userJson(u)
+}
+F currentUser(ctx:ReqCtx)->?any{
+u := me(ctx)!
+R userJson(u)
+}
+F updateUser(ctx:ReqCtx)->?any{
+u := me(ctx)!
+in := J.sub(ctx.Body, "user")
+username := J.str(in, "username", u.Username)
+email := J.str(in, "email", u.Email)
+FAIL username == "" 422 "username: can't be blank"
+FAIL email == "" 422 "email: can't be blank"
+FAIL !validEmail(email) 422 "email: is invalid"
+password := ""
+if J.present(in, "password") {
+password = J.str(in, "password")
+FAIL len(password) < 8 422 "password: is too short (minimum is 8 characters)"
+}
+FAIL users | ?(.username == username && .id != u.Id) | count > 0 409 "username: has already been taken"
+FAIL users | ?(.email == email && .id != u.Id) | count > 0 409 "email: has already been taken"
+u.Username = username
+u.Email = email
+u.Bio = J.str(in, "bio", u.Bio)
+u.Image = J.str(in, "image", u.Image)
+u.Password = ? password != "" => hash(password) | _ => u.Password
+R userJson(u)
+}
+F profileOf(ctx:ReqCtx)->?*User{
+u := users | ?(.username == ctx.Params["username"]) | first
+FAIL u == nil 404 "profile: not found"
+R u
+}
+F getProfile(ctx:ReqCtx)->?any{
+u := profileOf(ctx)!
+R J.obj("profile", profileJson(u, viewer(ctx)))
+}
+F follow(ctx:ReqCtx)->?any{
+v := me(ctx)!
+u := profileOf(ctx)!
+if !slices.Contains(v.Following, u.Id) {
+v.Following = append(v.Following, u.Id)
+}
+R J.obj("profile", profileJson(u, v))
+}
+F unfollow(ctx:ReqCtx)->?any{
+v := me(ctx)!
+u := profileOf(ctx)!
+v.Following = slices.DeleteFunc(v.Following, func(id int) bool {
+R id == u.Id
+})
+R J.obj("profile", profileJson(u, v))
+}
+F slugify(title:s)->s{
+var sb strings.Builder
+dash := false
+for _, r := range strings.ToLower(title) {
+if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+sb.WriteRune(r)
+dash = false
+} else if !dash && sb.Len() > 0 {
+sb.WriteByte('-')
+dash = true
+}
+}
+R sb.String()
+}
+F artJson(a:*Article,v:*User,full:b)->any{
+author := userById(a.AuthorId)
+fav := v != nil && slices.Contains(a.Favs, v.Id)
+m := J.obj("slug", a.Slug, "title", a.Title, "description", a.Description, "tagList", a.Tags, "createdAt", a.Created, "updatedAt", a.Updated, "favorited", fav, "favoritesCount", len(a.Favs), "author", profileJson(author, v))
+if full {
+m["body"] = a.Body
+}
+R m
+}
+F artOf(slug:s)->?*Article{
+a := articles | ?(.slug == slug) | first
+FAIL a == nil 404 "article: not found"
+R a
+}
+F articlePage(ctx:ReqCtx,xs:[]*Article)->any{
+v := viewer(ctx)
+total := len(xs)
+limit := strconv.Atoi(ctx.Query["limit"]) ?? 20
+offset := strconv.Atoi(ctx.Query["offset"]) ?? 0
+offset = min(max(offset, 0), total)
+end := min(offset + max(limit, 0), total)
+page := xs[offset:end] | @(artJson(., v, false))
+R J.obj("articles", page, "articlesCount", total)
+}
+F newestFirst(xs:[]*Article)->[]*Article{
+ys := slices.Clone(xs)
+slices.Reverse(ys)
+R ys
+}
+F listArticles(ctx:ReqCtx)->any{
+tag := ctx.Query["tag"]
+author := ctx.Query["author"]
+favBy := ctx.Query["favorited"]
+xs := newestFirst(articles) | ?(matches(., tag, author, favBy))
+R articlePage(ctx, xs)
+}
+F matches(a:*Article,tag:s,author:s,favBy:s)->b{
+R (tag == "" || slices.Contains(a.Tags, tag)) && (author == "" || userById(a.AuthorId).Username == author) && (favBy == "" || favoritedBy(a, favBy))
+}
+F favoritedBy(a:*Article,name:s)->b{
+u := users | ?(.username == name) | first
+R u != nil && slices.Contains(a.Favs, u.Id)
+}
+F feed(ctx:ReqCtx)->?any{
+v := me(ctx)!
+xs := newestFirst(articles) | ?(slices.Contains(v.Following, .authorId))
+R articlePage(ctx, xs)
+}
+F getArticle(ctx:ReqCtx)->?any{
+a := artOf(ctx.Params["slug"])!
+R J.obj("article", artJson(a, viewer(ctx), true))
+}
+F createArticle(ctx:ReqCtx)->?any{
+u := me(ctx)!
+in := J.sub(ctx.Body, "article")
+title := J.str(in, "title")
+description := J.str(in, "description")
+body := J.str(in, "body")
+FAIL title == "" 422 "title: can't be blank"
+FAIL description == "" 422 "description: can't be blank"
+FAIL body == "" 422 "body: can't be blank"
+id := newId()
+t := now()
+a := &Article{Id: id, Slug: slugify(title) + "-" + strconv.Itoa(id), Title: title, Description: description, Body: body, Tags: J.strs(in, "tagList"), AuthorId: u.Id, Created: t, Updated: t}
+articles += a
+R J.obj("article", artJson(a, u, true))
+}
+F ownArticle(ctx:ReqCtx,u:*User)->?*Article{
+a := artOf(ctx.Params["slug"])!
+FAIL a.AuthorId != u.Id 403 "article: forbidden"
+R a
+}
+F updateArticle(ctx:ReqCtx)->?any{
+u := me(ctx)!
+a := ownArticle(ctx, u)!
+in := J.sub(ctx.Body, "article")
+title := J.str(in, "title", a.Title)
+description := J.str(in, "description", a.Description)
+body := J.str(in, "body", a.Body)
+FAIL title == "" 422 "title: can't be blank"
+FAIL description == "" 422 "description: can't be blank"
+FAIL body == "" 422 "body: can't be blank"
+FAIL J.present(in, "tagList") && J.path(in, "tagList") == nil 422 "tagList: must be an array"
+a.Title = title
+a.Description = description
+a.Body = body
+a.Tags = ? J.present(in, "tagList") => J.strs(in, "tagList") | _ => a.Tags
+a.Updated = now()
+R J.obj("article", artJson(a, u, true))
+}
+F deleteArticle(ctx:ReqCtx)->?any{
+u := me(ctx)!
+a := ownArticle(ctx, u)!
+articles = slices.DeleteFunc(articles, func(x *Article) bool {
+R x.Id == a.Id
+})
+comments = slices.DeleteFunc(comments, func(c *Comment) bool {
+R c.ArticleId == a.Id
+})
+R nil
+}
+F favorite(ctx:ReqCtx)->?any{
+u := me(ctx)!
+a := artOf(ctx.Params["slug"])!
+if !slices.Contains(a.Favs, u.Id) {
+a.Favs = append(a.Favs, u.Id)
+}
+R J.obj("article", artJson(a, u, true))
+}
+F unfavorite(ctx:ReqCtx)->?any{
+u := me(ctx)!
+a := artOf(ctx.Params["slug"])!
+a.Favs = slices.DeleteFunc(a.Favs, func(id int) bool {
+R id == u.Id
+})
+R J.obj("article", artJson(a, u, true))
+}
+F commentJson(c:*Comment,v:*User)->any{
+R J.obj("id", c.Id, "body", c.Body, "createdAt", c.Created, "updatedAt", c.Updated, "author", profileJson(userById(c.AuthorId), v))
+}
+F listComments(ctx:ReqCtx)->?any{
+a := artOf(ctx.Params["slug"])!
+v := viewer(ctx)
+xs := comments | ?(.articleId == a.Id) | @(commentJson(., v))
+R J.obj("comments", xs)
+}
+F addComment(ctx:ReqCtx)->?any{
+u := me(ctx)!
+a := artOf(ctx.Params["slug"])!
+body := J.str(J.sub(ctx.Body, "comment"), "body")
+FAIL body == "" 422 "body: can't be blank"
+t := now()
+c := &Comment{Id: newId(), ArticleId: a.Id, AuthorId: u.Id, Body: body, Created: t, Updated: t}
+comments += c
+R J.obj("comment", commentJson(c, u))
+}
+F deleteComment(ctx:ReqCtx)->?any{
+u := me(ctx)!
+a := artOf(ctx.Params["slug"])!
+id := strconv.Atoi(ctx.Params["id"]) ?? 0
+c := comments | ?(.id == id && .articleId == a.Id) | first
+FAIL c == nil 404 "comment: not found"
+FAIL c.AuthorId != u.Id 403 "comment: forbidden"
+comments = slices.DeleteFunc(comments, func(x *Comment) bool {
+R x.Id == id
+})
+R nil
+}
+F listTags(ctx:ReqCtx)->any{
+tags := []string{}
+for _, a := range articles {
+for _, t := range a.Tags {
+if !slices.Contains(tags, t) {
+tags = append(tags, t)
+}
+}
+}
+R J.obj("tags", tags)
+}
+F main(){
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+port := os.Getenv("PORT") ?? "8111"
+log.Fatal(http.ListenAndServe(":"+port, mux))
+}

@@ -1,0 +1,133 @@
+M main
+
+HTTP G /api/articles listArticles
+HTTP G /api/articles/feed feed [auth=*]
+HTTP G /api/articles/:slug getArticle
+HTTP P /api/articles createArticle [auth=*] [status=201]
+HTTP U /api/articles/:slug updateArticle [auth=*]
+HTTP D /api/articles/:slug deleteArticle [auth=*] [status=204]
+HTTP P /api/articles/:slug/favorite favorite [auth=*]
+HTTP D /api/articles/:slug/favorite unfavorite [auth=*]
+HTTP G /api/tags listTags
+
+F articleBySlug(slug:s)->?*Article{
+a := bySlug[slug]
+FAIL a == nil 404 "article: not found"
+R a
+}
+
+F ownArticle(ctx:ReqCtx)->?*Article{
+a := articleBySlug(ctx.Params["slug"])!
+FAIL a.AuthorId != ctx.UserId 403 "article: forbidden"
+R a
+}
+
+F articleOut(a:*Article,ctx:ReqCtx)->any{
+R J.obj("article", articleView(a, ctx.UserId, true))
+}
+
+// newest first + limit/offset; articlesCount counts all matches
+F page(keep:func(*Article)bool,ctx:ReqCtx)->any{
+xs := slices.Clone(articles)
+slices.Reverse(xs)
+xs = slices.DeleteFunc(xs, func(a *Article) bool {
+R !keep(a)
+})
+lo := min(atoiOr(ctx.Query["offset"], 0), len(xs))
+hi := min(lo+atoiOr(ctx.Query["limit"], 20), len(xs))
+views := xs[lo:hi] | @(articleView(., ctx.UserId, false))
+R J.obj("articles", views, "articlesCount", len(xs))
+}
+
+F listArticles(ctx:ReqCtx)->any{
+tag, author, fav := ctx.Query["tag"], ctx.Query["author"], ctx.Query["favorited"]
+R page(func(a *Article) bool {
+R (tag == "" || slices.Contains(a.Tags, tag)) && (author == "" || users[a.AuthorId].Username == author) && (fav == "" || a.FavBy[userByName[fav]])
+}, ctx)
+}
+
+F feed(ctx:ReqCtx)->any{
+R page(func(a *Article) bool {
+R follows[ctx.UserId+">"+a.AuthorId]
+}, ctx)
+}
+
+F getArticle(ctx:ReqCtx)->?any{
+a := articleBySlug(ctx.Params["slug"])!
+R articleOut(a, ctx)
+}
+
+F uniqueSlug(title:s,id:i)->s{
+s := slugify(title)
+R bySlug[s] == nil && s != "" => s
+R fmt.Sprintf("%s-%d", s, id)
+}
+
+F checkArticle(b:s,partial:b)->?{
+FAIL J.present(b, "tagList") && J.path(b, "tagList") == nil 422 "tagList: must be an array"
+for _, k := range []string{"title", "description", "body"} {
+FAIL (!partial || J.present(b, k)) && J.str(b, k) == "" => HTTPErr(422, k+": can't be blank")
+}
+R nil
+}
+
+F createArticle(ctx:ReqCtx)->?any{
+b := J.sub(ctx.Body, "article")
+checkArticle(b, false)!
+id, now, title := newId(), stamp(), J.str(b, "title")
+a := &Article{Id: id, Slug: uniqueSlug(title, id), Title: title, Description: J.str(b, "description"), Body: J.str(b, "body"), Tags: uniq(J.strs(b, "tagList")), AuthorId: ctx.UserId, CreatedAt: now, UpdatedAt: now, FavBy: map[string]bool{}}
+articles += a
+bySlug[a.Slug] = a
+R articleOut(a, ctx)
+}
+
+F updateArticle(ctx:ReqCtx)->?any{
+a := ownArticle(ctx)!
+b := J.sub(ctx.Body, "article")
+checkArticle(b, true)!
+title := J.str(b, "title")
+delete(bySlug, a.Slug)
+a.Slug = ? title != "" && title != a.Title => uniqueSlug(title, a.Id)
+bySlug[a.Slug] = a
+a.Title = ? title != "" => title
+a.Description, a.Body = J.str(b, "description", a.Description), J.str(b, "body", a.Body)
+a.Tags = uniq(J.strs(b, "tagList", a.Tags))
+a.UpdatedAt = stamp()
+R articleOut(a, ctx)
+}
+
+F deleteArticle(ctx:ReqCtx)->?any{
+a := ownArticle(ctx)!
+delete(bySlug, a.Slug)
+articles = slices.DeleteFunc(articles, func(x *Article) bool {
+R x == a
+})
+comments = slices.DeleteFunc(comments, func(c *Comment) bool {
+R c.ArticleId == a.Id
+})
+R nil
+}
+
+F favorite(ctx:ReqCtx)->?any{
+a := articleBySlug(ctx.Params["slug"])!
+a.FavBy[ctx.UserId] = true
+R articleOut(a, ctx)
+}
+
+F unfavorite(ctx:ReqCtx)->?any{
+a := articleBySlug(ctx.Params["slug"])!
+delete(a.FavBy, ctx.UserId)
+R articleOut(a, ctx)
+}
+
+F listTags()->any{
+seen := map[string]bool{}
+tags := []string{}
+for _, a := range articles {
+for _, t := range a.Tags {
+tags = ? !seen[t] => append(tags, t)
+seen[t] = true
+}
+}
+R J.obj("tags", tags)
+}

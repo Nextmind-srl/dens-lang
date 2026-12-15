@@ -1,0 +1,6 @@
+{
+  "provider": "gemini",
+  "model": "gemini-3.5-flash-lite",
+  "api_key": "INSERISCI_QUI_LA_TUA_GEMINI_API_KEY",
+  "require_human_approval": true
+}

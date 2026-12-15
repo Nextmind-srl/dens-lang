@@ -1,0 +1,19 @@
+M ticket_desk
+APP "Helpdesk Ticket" sub="Kanban FSM + Allegati + Report PDF" theme=dark accent=#0284c7
+FSM TicketSt(Open->InProgress|Closed,InProgress->Closed|Open,Closed->Open)
+T Ticket(title:s[len>2],priority:Low|Medium|High,doc:file,st:TicketSt)
+CRUD /tickets Ticket [R:* W:C,A] view=kanban:st+table
+ROUTE P /tickets/pdf [*] tool="Esporta Report PDF" in(header:s) => {
+let list=S.db.list("Ticket")
+let lines=list.map(function(t){return "#"+t.id+" ["+t.st+"] "+t.title+" ("+t.priority+")"})
+if(!lines.length)lines=["Nessun ticket aperto."]
+return S.p(I.header||"Report Helpdesk",lines,"tickets.pdf")
+}
+VERIFY{
+G /tickets @G -> 403
+P /tickets @C {Errore stampante,High,log.txt,Open} -> 201
+P /tickets @C {X,High,log.txt,Open} -> 400
+G /tickets @V -> 200:stampante
+U /tickets/1 @C {Errore stampante,High,log.txt,InProgress} -> 200:InProgress
+P /tickets/pdf @V {"header":"Report Settimanale"} -> 200:JVBERi0
+}

@@ -1,0 +1,79 @@
+M main
+F validEmail(e:s)->b{
+R emailRe.MatchString(e)
+}
+
+F register(ctx:ReqCtx)->?any{
+in := J.sub(ctx.Body, "user")
+name := J.str(in, "username")
+email := J.str(in, "email")
+pw := J.str(in, "password")
+FAIL strings.TrimSpace(name) == "" 422 "username: can't be blank"
+FAIL strings.TrimSpace(email) == "" 422 "email: can't be blank"
+FAIL pw == "" 422 "password: can't be blank"
+FAIL !validEmail(email) 422 "email: is invalid"
+FAIL users | ?(.username == name) | count > 0 409 "username: has already been taken"
+FAIL users | ?(.email == email) | count > 0 409 "email: has already been taken"
+u := User{Id: nextUser, Username: name, Email: email, Password: pw}
+nextUser++
+users += u
+R userView(u)
+}
+
+F login(ctx:ReqCtx)->?any{
+in := J.sub(ctx.Body, "user")
+email := J.str(in, "email")
+pw := J.str(in, "password")
+FAIL email == "" 422 "email: can't be blank"
+FAIL pw == "" 422 "password: can't be blank"
+FAIL !validEmail(email) 422 "email: is invalid"
+us := users | ?(.email == email && .password == pw)
+FAIL len(us) == 0 401 "credentials: invalid"
+R userView(us[0])
+}
+
+F currentUser(ctx:ReqCtx)->?any{
+u := authUser(ctx)!
+R userView(u)
+}
+
+F updateUser(ctx:ReqCtx)->?any{
+u := authUser(ctx)!
+in := J.sub(ctx.Body, "user")
+FAIL J.present(in, "username") && J.str(in, "username") == "" 422 "username: can't be blank"
+FAIL J.present(in, "email") && J.str(in, "email") == "" 422 "email: can't be blank"
+FAIL J.present(in, "email") && !validEmail(J.str(in, "email")) 422 "email: is invalid"
+FAIL J.present(in, "password") && J.str(in, "password") == "" 422 "password: can't be blank"
+FAIL J.present(in, "password") && len(J.str(in, "password")) < 8 422 "password: is too short"
+u.Username = J.str(in, "username", u.Username)
+u.Email = J.str(in, "email", u.Email)
+u.Password = J.str(in, "password", u.Password)
+u.Bio = J.str(in, "bio", u.Bio)
+u.Image = J.str(in, "image", u.Image)
+FAIL users | ?(.username == u.Username && .id != u.Id) | count > 0 409 "username: has already been taken"
+FAIL users | ?(.email == u.Email && .id != u.Id) | count > 0 409 "email: has already been taken"
+for i := range users {
+users[i] = ? users[i].Id == u.Id => u
+}
+R userView(u)
+}
+
+F getProfile(ctx:ReqCtx)->?any{
+u := userByName(ctx.Params["username"])!
+R J.obj("profile", profileObj(u, optUser(ctx)))
+}
+
+F follow(ctx:ReqCtx)->?any{
+me := authUser(ctx)!
+u := userByName(ctx.Params["username"])!
+follows = ? !isFollowing(me.Id, u.Id) => append(follows, Follow{Follower: me.Id, Followee: u.Id})
+R J.obj("profile", profileObj(u, me.Id))
+}
+
+F unfollow(ctx:ReqCtx)->?any{
+me := authUser(ctx)!
+u := userByName(ctx.Params["username"])!
+followsKept := follows | ?(!(.follower == me.Id && .followee == u.Id))
+follows = followsKept
+R J.obj("profile", profileObj(u, me.Id))
+}

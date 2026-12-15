@@ -1,0 +1,475 @@
+{
+  "components": {
+    "schemas": {
+      "AuditEntry": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "errMsg": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "tenantId": {
+            "type": "string"
+          },
+          "userId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CreateInvoiceReq": {
+        "properties": {
+          "customerId": {
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/LineInput"
+            },
+            "type": "array"
+          },
+          "number": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "vatPct": {
+            "maximum": 50,
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "number"
+        ],
+        "type": "object"
+      },
+      "Customer": {
+        "properties": {
+          "email": {
+            "format": "email",
+            "type": "string"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "tenantId": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "vatCode": {
+            "minLength": 5,
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenantId",
+          "name",
+          "vatCode",
+          "email"
+        ],
+        "type": "object"
+      },
+      "Invoice": {
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "customerId": {
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "number": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/InvoiceState"
+          },
+          "subtotal": {
+            "description": "Exact monetary amount in minor units (cents)",
+            "format": "int64",
+            "type": "integer"
+          },
+          "tenantId": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "total": {
+            "description": "Exact monetary amount in minor units (cents)",
+            "format": "int64",
+            "type": "integer"
+          },
+          "vat": {
+            "description": "Exact monetary amount in minor units (cents)",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tenantId",
+          "number"
+        ],
+        "type": "object"
+      },
+      "InvoiceDetail": {
+        "properties": {
+          "invoice": {
+            "$ref": "#/components/schemas/Invoice"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/InvoiceLine"
+            },
+            "type": "array"
+          },
+          "totalFormatted": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "InvoiceLine": {
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "invoiceId": {
+            "type": "integer"
+          },
+          "lineTotal": {
+            "description": "Exact monetary amount in minor units (cents)",
+            "format": "int64",
+            "type": "integer"
+          },
+          "qty": {
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          },
+          "sku": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "unitPrice": {
+            "description": "Exact monetary amount in minor units (cents)",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sku"
+        ],
+        "type": "object"
+      },
+      "InvoiceState": {
+        "enum": [
+          "InvDraft",
+          "InvIssued",
+          "InvVoid",
+          "InvPaid",
+          "InvOverdue"
+        ],
+        "type": "string"
+      },
+      "LineInput": {
+        "properties": {
+          "qty": {
+            "type": "integer"
+          },
+          "sku": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "unitPrice": {
+            "description": "Exact monetary amount in minor units (cents)",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sku"
+        ],
+        "type": "object"
+      },
+      "PagedInvoices": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Invoice"
+            },
+            "type": "array"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "title": "Dens API (erp)",
+    "version": "1.0.0"
+  },
+  "openapi": "3.0.3",
+  "paths": {
+    "/api/customers": {
+      "post": {
+        "operationId": "createCustomer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Customer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Customer"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-dens-audit": "CUSTOMER_CREATE",
+        "x-dens-roles": [
+          "Admin",
+          "Accountant"
+        ]
+      }
+    },
+    "/api/invoices": {
+      "get": {
+        "operationId": "listInvoices",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PagedInvoices"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-dens-roles": [
+          "*"
+        ]
+      },
+      "post": {
+        "operationId": "createInvoice",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateInvoiceReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvoiceDetail"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-dens-audit": "INVOICE_CREATE",
+        "x-dens-roles": [
+          "Admin",
+          "Accountant"
+        ]
+      }
+    },
+    "/api/invoices/{id}": {
+      "get": {
+        "operationId": "getInvoice",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvoiceDetail"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-dens-roles": [
+          "*"
+        ]
+      }
+    },
+    "/api/invoices/{id}/issue": {
+      "post": {
+        "operationId": "issueInvoice",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invoice"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-dens-audit": "INVOICE_ISSUE",
+        "x-dens-roles": [
+          "Admin",
+          "Accountant"
+        ]
+      }
+    }
+  }
+}

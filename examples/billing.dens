@@ -1,0 +1,19 @@
+M billing
+T Order(code:s[len>2],amount:f[>0],status:OrderState)
+FSM OrderState(Nuovo->Pagato|Annullato,Pagato->Spedito|Rimborsato,Spedito->Consegnato)
+F discount(a:f)->f{
+R ? a>=500=>0.20 | a>=100=>0.10 | _=>0.0
+}
+F totalPaid(orders:[]Order)->f{
+R orders | ?(.status==Pagato) | @(.amount*(1-discount(.amount))) | sum
+}
+TEST billing{
+discount(600)==0.20
+discount(150)==0.10
+discount(50)==0.0
+Order{Code:"ORD1",Amount:200,Status:Pagato}.Validate()!ok
+Order{Code:"A",Amount:200,Status:Pagato}.Validate()!err
+Pagato.CanTransition(Spedito)!ok
+Nuovo.CanTransition(Consegnato)!err
+totalPaid([]Order{{Code:"O1",Amount:500,Status:Pagato},{Code:"O2",Amount:100,Status:Nuovo}})==400
+}

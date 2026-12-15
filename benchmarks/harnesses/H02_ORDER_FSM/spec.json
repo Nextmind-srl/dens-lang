@@ -1,0 +1,14 @@
+{
+  "code": "H02_ORDER_FSM",
+  "title": "Strict Order Lifecycle FSM",
+  "category": "State Machine / Domain Integrity",
+  "description": "Implement a strict finite-state machine validator and sequence runner for e-commerce orders.",
+  "common_rules": "Valid states (uppercase strings): 'DRAFT', 'PAID', 'SHIPPED', 'DELIVERED', 'CANCELLED', 'REFUNDED'.\nAllowed transitions ONLY:\n- DRAFT -> PAID, CANCELLED\n- PAID -> SHIPPED, REFUNDED\n- SHIPPED -> DELIVERED\n- DELIVERED -> REFUNDED\n- CANCELLED -> (terminal, no transitions)\n- REFUNDED -> (terminal, no transitions)\nImplement:\n1. canTransition(from, to) -> bool (returns true ONLY if exact transition is allowed; false for self-transitions or unknown states).\n2. applyTransitions(initialState, steps) -> (finalState, error/exception): starts at initialState (must be a valid state, else error) and applies each next state in steps sequentially. If any step is invalid, return error immediately.\nReturn ONLY production code. Do NOT write main() or any tests.",
+  "contracts": {
+    "dens": "Module MUST be `M eval`.\nDefine functions:\n- `F canTransition(from:s,to:s)->b`\n- `F applyTransitions(initial:s,steps:[]s)->?s`",
+    "go": "Package MUST be `package eval`.\nExport functions:\n- `func CanTransition(from, to string) bool`\n- `func ApplyTransitions(initial string, steps []string) (string, error)`",
+    "python": "Define top-level functions:\n- `def can_transition(from_state: str, to_state: str) -> bool:`\n- `def apply_transitions(initial: str, steps: list[str]) -> str:` (raise `ValueError` on invalid state/transition)",
+    "java": "Define public class `Solution` (no package declaration) with static methods:\n- `public static boolean canTransition(String from, String to)`\n- `public static String applyTransitions(String initial, String[] steps)` (throw `IllegalArgumentException` on invalid)",
+    "typescript": "Export functions:\n- `export function canTransition(from: string, to: string): boolean`\n- `export function applyTransitions(initial: string, steps: string[]): string` (throw `Error` on invalid)"
+  }
+}

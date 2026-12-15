@@ -1,0 +1,24 @@
+M dnd_sheet
+APP "Scheda Personaggio D&D 5e" sub="Crea eroi, lancia i dadi 4d6-drop-lowest e salva su SQLite" theme=dark accent=#f59e0b
+T Hero(name:s[len>1],race:Umano|Elfo|Nano|Halfling|Dragonide|Tiefling,cls:Guerriero|Mago|Ladro|Chierico|Paladino|Ranger,lvl:i[1..20],forza:i[3..20],des:i[3..20],cos:i[3..20],intl:i[3..20],sag:i[3..20],car:i[3..20],hp:i[1..500])
+CRUD /heroes Hero [R:* W:C,A] view=table
+ROUTE P /dnd/roll [*] tool="Lancia Dadi & Genera Scheda" in(name:s,race:Umano|Elfo|Nano|Halfling|Dragonide|Tiefling,cls:Guerriero|Mago|Ladro|Chierico|Paladino|Ranger,save:No|Si) => {
+function r4d6(){let a=[S.rnd(1,6),S.rnd(1,6),S.rnd(1,6),S.rnd(1,6)];a.sort(function(x,y){return y-x});return a[0]+a[1]+a[2]}
+let h={name:I.name||"Eroe Senza Nome",race:I.race||"Umano",cls:I.cls||"Guerriero",lvl:1,forza:r4d6(),des:r4d6(),cos:r4d6(),intl:r4d6(),sag:r4d6(),car:r4d6()}
+h.hp=10+Math.floor((h.cos-10)/2)
+if(h.hp<4)h.hp=4
+if(I.save=="Si")S.db.insert("Hero",h)
+return h
+}
+ROUTE P /dnd/dice [*] tool="Lancia Dado Rapido" in(faces:d4|d6|d8|d10|d12|d20|d100,count:i) => {
+let f=Number(String(I.faces||"d20").slice(1))||20,c=Math.min(20,Math.max(1,Number(I.count)||1)),rolls=[],tot=0
+for(let k=0;k<c;k++){let v=S.rnd(1,f);rolls.push(v);tot+=v}
+return{dado:c+"d"+f,tiri:rolls,totale:tot}
+}
+VERIFY{
+G /heroes @G -> 403
+P /heroes @C {Aragorn,Umano,Ranger,5,16,15,14,12,14,15,48} -> 201
+G /heroes @V -> 200:Aragorn
+P /dnd/roll @V {"name":"Gandalf","race":"Umano","cls":"Mago","save":"No"} -> 200:Gandalf
+P /dnd/dice @V {"faces":"d20","count":2} -> 200:2d20
+}

@@ -1,0 +1,75 @@
+M main
+T User(id:i,username:s,email:s,password:s,bio:s,image:s)
+T Article(id:i,slug:s,title:s,description:s,body:s,tags:[]s,authorId:i,favs:[]i,createdAt:s,updatedAt:s)
+T Comment(id:i,slug:s,body:s,authorId:i,createdAt:s,updatedAt:s)
+T Follow(follower:i,followee:i)
+T EmailProbe(email:s[email])
+
+VAR users:[]*User
+VAR articles:[]*Article
+VAR comments:[]*Comment
+VAR follows:[]Follow
+VAR nextUser:i=1
+VAR nextArticle:i=1
+VAR nextComment:i=1
+VAR secret:s
+
+F now()->s{
+R time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")
+}
+
+F nullable(v:s)->any{
+R ? v == "" => nil | _ => v
+}
+
+F validEmail(e:s)->b{
+R EmailProbe{Email: e}.Validate() == nil
+}
+
+F slugify(title:s,id:i)->s{
+low := strings.ToLower(title)
+parts := strings.FieldsFunc(low, func(r rune) bool {
+R !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+})
+R strings.Join(append(parts, strconv.Itoa(id)), "-")
+}
+
+F userById(id:i)->*User{
+xs := users | ?(.id == id)
+R ? len(xs) > 0 => xs[0] | _ => nil
+}
+
+F isFollowing(viewer:i,target:i)->b{
+R (follows | ?(.follower == viewer && .followee == target) | count) > 0
+}
+
+F viewer(ctx:ReqCtx)->i{
+tok := strings.TrimPrefix(ctx.Headers["Authorization"], "Token ")
+rc := AUTH.verify(tok, secret) ?? ReqCtx{}
+R strconv.Atoi(rc.UserId) ?? 0
+}
+
+F profileView(u:*User,v:i)->any{
+R J.obj("username", u.Username, "bio", nullable(u.Bio), "image", nullable(u.Image), "following", isFollowing(v, u.Id))
+}
+
+F userView(u:*User)->any{
+tok := AUTH.sign(strconv.Itoa(u.Id), "user", "", secret)
+R J.obj("username", u.Username, "email", u.Email, "bio", nullable(u.Bio), "image", nullable(u.Image), "token", tok)
+}
+
+F articleView(a:*Article,v:i,full:b)->any{
+tags := ? a.Tags == nil => []string{} | _ => a.Tags
+m := map[string]any{
+"slug": a.Slug, "title": a.Title, "description": a.Description, "body": a.Body,
+"tagList": tags, "createdAt": a.CreatedAt, "updatedAt": a.UpdatedAt,
+"favorited": slices.Contains(a.Favs, v), "favoritesCount": len(a.Favs),
+"author": profileView(userById(a.AuthorId), v),
+}
+if !full { delete(m, "body") }
+R m
+}
+
+F commentView(c:*Comment,v:i)->any{
+R J.obj("id", c.Id, "body", c.Body, "createdAt", c.CreatedAt, "updatedAt", c.UpdatedAt, "author", profileView(userById(c.AuthorId), v))
+}

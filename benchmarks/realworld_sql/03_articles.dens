@@ -1,0 +1,115 @@
+M main
+
+HTTP G /api/articles listArticles
+HTTP G /api/articles/feed feed [auth=*]
+HTTP G /api/articles/:slug getArticle
+HTTP P /api/articles createArticle [auth=*] [status=201]
+HTTP U /api/articles/:slug updateArticle [auth=*]
+HTTP D /api/articles/:slug deleteArticle [auth=*] [status=204]
+HTTP P /api/articles/:slug/favorite favorite [auth=*]
+HTTP D /api/articles/:slug/favorite unfavorite [auth=*]
+HTTP G /api/tags listTags
+
+F articleBySlug(slug:s)->?Article{
+xs := ListArticle("slug=?", slug)!
+FAIL len(xs) == 0 404 "article: not found"
+R xs[0]
+}
+
+F ownArticle(ctx:ReqCtx)->?Article{
+a := articleBySlug(ctx.Params["slug"])!
+FAIL a.AuthorId != uid(ctx) 403 "article: forbidden"
+R a
+}
+
+F articleOut(slug:s,ctx:ReqCtx)->?any{
+r := articleRow(uid(ctx), slug) !! e => return nil, HTTPErr(404, "article: not found")
+R J.obj("article", rowView(r, true))
+}
+
+// newest first + limit/offset; articlesCount counts all matches
+F page(ctx:ReqCtx,feed:i)->?any{
+q := ctx.Query
+xs := articleRows(uid(ctx), "", q["tag"], q["author"], q["favorited"], feed, atoiOr(q["limit"], 20), atoiOr(q["offset"], 0))!
+n := articleCount(uid(ctx), "", q["tag"], q["author"], q["favorited"], feed)!
+views := xs | @(rowView(., false))
+R J.obj("articles", views, "articlesCount", n)
+}
+
+F listArticles(ctx:ReqCtx)->?any{
+R page(ctx, 0)
+}
+
+F feed(ctx:ReqCtx)->?any{
+R page(ctx, uid(ctx))
+}
+
+F getArticle(ctx:ReqCtx)->?any{
+R articleOut(ctx.Params["slug"], ctx)
+}
+
+F uniqueSlug(title:s,id:i)->s{
+s := slugify(title)
+R s != "" && count(CountArticle("slug=? AND id<>?", s, id)) == 0 => s
+R fmt.Sprintf("%s-%d", s, time.Now().UnixNano())
+}
+
+F checkArticle(b:s,partial:b)->?{
+FAIL J.present(b, "tagList") && J.path(b, "tagList") == nil 422 "tagList: must be an array"
+for _, k := range []string{"title", "description", "body"} {
+FAIL (!partial || J.present(b, k)) && J.str(b, k) == "" => HTTPErr(422, k+": can't be blank")
+}
+R nil
+}
+
+F createArticle(ctx:ReqCtx)->?any{
+b := J.sub(ctx.Body, "article")
+checkArticle(b, false)!
+now, title := stamp(), J.str(b, "title")
+a := SaveArticle(Article{Slug: uniqueSlug(title, 0), Title: title, Description: J.str(b, "description"), Body: J.str(b, "body"), Tags: uniq(J.strs(b, "tagList")), AuthorId: uid(ctx), CreatedAt: now, UpdatedAt: now})!
+R articleOut(a.Slug, ctx)
+}
+
+F updateArticle(ctx:ReqCtx)->?any{
+a := ownArticle(ctx)!
+b := J.sub(ctx.Body, "article")
+checkArticle(b, true)!
+title := J.str(b, "title", a.Title)
+a.Slug = ? title != a.Title => uniqueSlug(title, a.Id)
+a.Title, a.Description, a.Body = title, J.str(b, "description", a.Description), J.str(b, "body", a.Body)
+a.Tags = uniq(J.strs(b, "tagList", a.Tags))
+a.UpdatedAt = stamp()
+a = SaveArticle(a)!
+R articleOut(a.Slug, ctx)
+}
+
+F deleteArticle(ctx:ReqCtx)->?any{
+a := ownArticle(ctx)!
+TX in db {
+_ = tx.Exec("DELETE FROM comments WHERE articleId=?", a.Id)!
+_ = tx.Exec("DELETE FROM favorites WHERE articleId=?", a.Id)!
+DeleteArticleTx(tx, a.Id)!
+}
+R nil
+}
+
+F favorite(ctx:ReqCtx)->?any{
+a := articleBySlug(ctx.Params["slug"])!
+_ = db.Exec("INSERT INTO favorites(articleId, userId) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM favorites WHERE articleId=? AND userId=?)", a.Id, uid(ctx), a.Id, uid(ctx))!
+R articleOut(a.Slug, ctx)
+}
+
+F unfavorite(ctx:ReqCtx)->?any{
+a := articleBySlug(ctx.Params["slug"])!
+_ = db.Exec("DELETE FROM favorites WHERE articleId=? AND userId=?", a.Id, uid(ctx))!
+R articleOut(a.Slug, ctx)
+}
+
+F listTags()->?any{
+xs := ListArticle("")!
+tags := []string{}
+for _, a := range xs {
+tags += ...a.Tags
+}
+R J.obj("tags", uniq(tags))
+}

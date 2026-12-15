@@ -1,0 +1,652 @@
+M main
+I bytes,database/sql,encoding/csv,errors,flag,fmt,math,net/http,os,os/exec,path/filepath,regexp,runtime,sort,strconv,strings,sync,time
+USE _ "modernc.org/sqlite"
+VAR arenaDB:*sql.DB
+VAR densBin:s=""
+VAR densRoot:s="."
+VAR reFence:*regexp.Regexp=regexp.MustCompile("(?s)```[a-zA-Z0-9_-]*\\s*\\n(.*?)```")
+VAR queueMu:sync.Mutex
+VAR activeModels:map[int]bool=map[int]bool{}
+VAR runningLanes:map[string]bool=map[string]bool{}
+VAR queueMaxRetries:i=3
+FSM RunState(Queued->Running|Failed|Skipped,Running->Verifying|Failed|Skipped,Verifying->Passed|Retrying|Failed,Retrying->Running|Failed)
+T ProviderModel(id:i,name:s[nonempty],providerType:s[nonempty],baseUrl:s,modelId:s[nonempty],apiKey:s,temperature:f[0..2],enabled:b)
+T BenchTask(id:i,code:s[len>2],title:s[nonempty],category:s[nonempty],promptSpec:s[nonempty],validationTests:s,difficulty:s[nonempty])
+T BenchRun(id:i,batchId:s,timestamp:s,modelId:i,modelName:s,taskCode:s,targetLang:s,status:RunState,promptTokens:i,cachedTokens:i,completionTokens:i,totalTokens:i,llmLatencyMs:i,verifyLatencyMs:i,totalDurationMs:i,passAt1:b,passFinal:b,attempts:i,errorCategory:s,errorLog:s,generatedCode:s,codeLines:i,codeChars:i)
+T RunBatchReq(modelIds:[]i,taskCodes:[]s,modes:[]s,maxRetries:i[1..5])
+T TestConnReq(id:i,name:s,providerType:s[nonempty],baseUrl:s,modelId:s[nonempty],apiKey:s)
+T TestConnRes(ok:b,latencyMs:i,model:s,reply:s,error:s)
+T RuntimeInfo(name:s,available:b,command:s,version:s)
+T BatchStartRes(batchId:s,totalRuns:i,status:s)
+T DeleteRes(deleted:b,id:s)
+T LLMResult(text:s,promptTokens:i,cachedTokens:i,completionTokens:i,totalTokens:i,latencyMs:i,errMsg:s)
+T VerifyOut(ok:b,category:s,log:s,code:s,latencyMs:i)
+T BatchJob(run:BenchRun,model:ProviderModel,task:BenchTask)
+T ModelProgress(modelId:i,modelName:s,total:i,passed:i,failed:i,skipped:i,queued:i,running:i,active:b)
+T QueueToggleReq(modelId:i,active:b)
+T SkipRunReq(runId:i[>0])
+T RetryFailedReq(batchId:s,modelId:i,runId:i,maxRetries:i)
+T ActionRes(ok:b,count:i,message:s)
+STORE ProviderModel in arenaDB as "provider_models"
+STORE BenchTask in arenaDB as "bench_tasks"
+STORE BenchRun in arenaDB as "bench_runs"
+
+F classifyError(lang:s,stderr:s,timedOut:b)->s{
+low := strings.ToLower(stderr)
+R ? timedOut=>`TIMEOUT` | strings.Contains(low,"syntaxerror")||strings.Contains(low,"unexpected token")||strings.Contains(low,"unrecognized dens")||strings.Contains(low,"non-ascii operator")||strings.Contains(low,"expected ';'")||strings.Contains(low,"unclosed '{'")=>`SYNTAX_ERROR` | strings.Contains(low,"ts2322")||strings.Contains(low,"ts2345")||strings.Contains(low,"incompatible types")||strings.Contains(low,"cannot use")||strings.Contains(low,"typeerror")||strings.Contains(low,"type mismatch")=>`TYPE_ERROR` | strings.Contains(low,"--- fail:")||strings.Contains(low,"assertionerror")||strings.Contains(low,"assert")||strings.Contains(low,"panic:")||strings.Contains(low,"t.fatal")||strings.Contains(low,"expected ")||strings.Contains(low,"test failed")=>`TEST_FAIL` | _=>`COMPILE_ERROR`
+}
+F calcBreakEven(densPromptOverhead:i,densOutAvg:f,otherOutAvg:f)->i{
+saving := otherOutAvg - densOutAvg
+R ? saving<=0=>-1 | densPromptOverhead<=0=>1 | _=>int(math.Ceil(float64(densPromptOverhead)/saving))
+}
+F transitionRunState(from:RunState,to:RunState)->?RunState{
+from.CanTransition(to)!
+R to
+}
+F resolveEnvSecret(raw:s)->s{
+t := strings.TrimSpace(raw)
+R ? strings.HasPrefix(t,"ENV:")=>strings.TrimSpace(os.Getenv(strings.TrimPrefix(t,"ENV:"))) | _=>t
+}
+F maskKey(raw:s)->s{
+t := strings.TrimSpace(raw)
+R ? t==""=>"" | strings.HasPrefix(t,"ENV:")=>t | len(t)<=6=>"******" | _=>t[:3]+"****"+t[len(t)-3:]
+}
+F buildSystemPrompt(lang:s,densSpec:s)->s{
+fewShot := "\n=== DENS GOLDEN EXAMPLES ===\nExample 1 (FSM + Validation):\nM ord\nFSM OrdSt(New->Paid|Void,Paid->Shipped)\nT Ord(code:s[len>2],amt:f[>0],st:OrdSt)\nF disc(a:f)->f{\nR ? a>=500=>0.2 | _=>0.0\n}\nTEST ord{\nOrd{Code:\"O-1\",Amt:100,St:New}.Validate()!ok\nNew.CanTransition(Paid)!ok\nNew.CanTransition(Shipped)!err\ndisc(600)==0.2\n}\nExample 2 (Worker Pool + Retry + Timeout):\nM wp\nI context,errors\nF job(ctx:context.Context,u:s)->?s[net]{\nif ctx.Err() != nil { return \"\", ctx.Err() }\nif u == \"bad\" { return \"\", errors.New(\"fail\") }\nR \"OK:\" + u\n}\nF runAll(urls:[]s)->?[]s[net,conc]{\nR par(4) urls | retry(3,10ms) timeout(1s) job!\n}\nTEST wp{\nres, err := runAll([]string{\"a\",\"b\"})\nif err != nil || len(res) != 2 { t.Fatalf(\"err=%v\", err) }\n}\n"
+R ? lang=="dens_native"=>"You are an expert Dens (v0.3) programmer. Output ONLY valid, self-contained .dens code inside a single ```dens code block." | lang=="dens_zero_shot"=>"Write a single complete, self-contained Dens (.dens) file that compiles and passes `dens build` (including inline TEST blocks). Output ONLY the code inside a single markdown code block. Follow the Dens specification strictly:\n" + densSpec | lang=="dens_few_shot"=>"Write a single complete, self-contained Dens (.dens) file that compiles and passes `dens build` (including inline TEST blocks). Output ONLY the code inside a single markdown code block. Follow the Dens specification and examples strictly:\n" + densSpec + fewShot | lang=="go"=>"Write idiomatic, self-contained Go code in a single file (package main or package bench) including comprehensive `func Test...(t *testing.T)` unit tests (zero external non-stdlib dependencies). Output ONLY the Go code inside a single ```go code block." | lang=="python"=>"Write idiomatic, self-contained Python 3 code in a single file (stdlib only) with comprehensive assertions executed in `if __name__ == '__main__':` (exit non-zero on failure). Output ONLY the Python code inside a single ```python code block." | lang=="java"=>"Write idiomatic, self-contained Java code in a single file with `public class Main` and `public static void main(String[] args)` that runs all tests using `assert` (throwing AssertionError / non-zero exit on failure, stdlib only). Output ONLY the Java code inside a single ```java code block." | lang=="typescript"=>"Write idiomatic, self-contained TypeScript code in a single file executable directly with Node (`node --experimental-strip-types` or `tsx`), using `import assert from 'node:assert/strict'` for all tests (zero external npm packages). Output ONLY the TypeScript code inside a single ```ts code block." | _=>"Write self-contained tested code. Output ONLY the code block."
+}
+F findDensBinary()->s{
+if densBin != "" { if _, err := os.Stat(densBin); err == nil { return densBin } }
+wd := os.Getwd() ?? "."
+exe := "dens"
+if runtime.GOOS == "windows" { exe = "dens.exe" }
+for _, c := range []string{filepath.Join(densRoot,"bin",exe),filepath.Join(wd,"bin",exe),filepath.Join(wd,"..","bin",exe),filepath.Join(wd,"..","..","bin",exe)} {
+	abs := filepath.Abs(c) ?? ""
+	if abs != "" { if fi, err := os.Stat(abs); err == nil && !fi.IsDir() { densBin = abs; return abs } }
+}
+p := exec.LookPath(exe) ?? ""
+if p != "" { densBin = p }
+R p
+}
+F readFirstFile(cands:[]s,minLen:i,fallback:s)->s{
+for _, c := range cands {
+	if b, err := os.ReadFile(c); err == nil && len(b) > minLen { return string(b) }
+}
+R fallback
+}
+F readDensSpecText()->s{
+wd := os.Getwd() ?? "."
+R readFirstFile([]string{filepath.Join(densRoot,"docs","DENS_AI_MANUAL.md"),filepath.Join(wd,"docs","DENS_AI_MANUAL.md"),filepath.Join(wd,"..","docs","DENS_AI_MANUAL.md"),filepath.Join(wd,"..","..","docs","DENS_AI_MANUAL.md"),filepath.Join(densRoot,"SYNTAX_CATALOG.md")},100,"M <mod>\nI <pkgs>\nFSM <Name>(A->B|C)\nT <Name>(f:s[nonempty],n:i[>0])\nF <name>(p:t)->?ret{ R ? c=>v | _=>d }\nTEST <name>{ expr==val }")
+}
+F serveUI()->s{
+wd := os.Getwd() ?? "."
+R readFirstFile([]string{filepath.Join(densRoot,"apps","dens_bench_arena.html"),filepath.Join(wd,"apps","dens_bench_arena.html"),filepath.Join(wd,"dens_bench_arena.html")},10,"<h1>Dens Bench Arena</h1><p>File apps/dens_bench_arena.html non trovato.</p>")
+}
+F extractCodeBlock(raw:s)->s{
+matches := reFence.FindAllStringSubmatch(raw, -1)
+best := ""
+for _, m := range matches { if len(strings.TrimSpace(m[1])) > len(best) { best = strings.TrimSpace(m[1]) } }
+if best != "" { return best }
+tr := strings.TrimSpace(raw)
+R ? strings.HasPrefix(tr,"M ")||strings.HasPrefix(tr,"package ")||strings.Contains(tr,"def ")||strings.Contains(tr,"class Main")||strings.Contains(tr,"import ")||strings.Contains(tr,"function ")=>tr | _=>""
+}
+F initArenaDB(dbPath:s)->?b{
+db := sql.Open("sqlite",dbPath)!
+db.SetMaxOpenConns(1)
+arenaDB = db
+InitProviderModelTable()!
+InitBenchTaskTable()!
+InitBenchRunTable()!
+_, _ = arenaDB.Exec("UPDATE bench_runs SET status='Queued' WHERE status IN ('Running','Verifying','Retrying')")
+seedDefaultTasks()
+seedDefaultProviders()
+R true
+}
+F seedDefaultProviders(){
+cnt := CountProviderModel("") ?? 0
+if cnt > 0 { return }
+for _, p := range []ProviderModel{{Name:"Gemini 3.5 Flash-Lite",ProviderType:"google_gemini",BaseUrl:"https://generativelanguage.googleapis.com",ModelId:"gemini-3.5-flash-lite",ApiKey:"ENV:GEMINI_API_KEY",Temperature:0.0,Enabled:true},{Name:"OpenCode / OpenAI-Compat",ProviderType:"openai_compat",BaseUrl:"https://api.openai.com",ModelId:"gpt-4o",ApiKey:"ENV:OPENCODE_API_KEY",Temperature:0.0,Enabled:false},{Name:"Ollama Local Qwen2.5-Coder 7B",ProviderType:"openai_compat",BaseUrl:"http://localhost:11434",ModelId:"qwen2.5-coder:7b",ApiKey:"",Temperature:0.0,Enabled:false}} {
+	_, _ = SaveProviderModel(p)
+}
+}
+F seedDefaultTasks(){
+cnt := CountBenchTask("") ?? 0
+if cnt > 0 { return }
+for _, t := range []BenchTask{{Code:"T01_GUARD_SCORING",Title:"Discount & Risk Tier Guard Scoring",Category:"logic",Difficulty:"easy",PromptSpec:"Implement a Customer data model with validation (id > 0, valid email containing '@' and '.', age between 18 and 120) and a pure discount function `calcDiscount(amount)` returning 0.25 if amount >= 1000, 0.15 if >= 500, 0.05 if >= 100, else 0.0. Include automated tests verifying valid and invalid Customer records plus all 4 discount tiers.",ValidationTests:"Valid/invalid Customer; calcDiscount(1200)==0.25, 600==0.15, 150==0.05, 50==0.0"},{Code:"T02_ORDER_FSM",Title:"Order Finite State Machine",Category:"fsm",Difficulty:"easy",PromptSpec:"Implement an Order state machine with states Draft, Paid, Shipped, Delivered, Cancelled. Allowed transitions: Draft -> Paid | Cancelled; Paid -> Shipped | Cancelled; Shipped -> Delivered. Provide a transition validation function succeeding on legal transitions and failing on illegal ones (Draft->Delivered, Delivered->Paid). Include tests.",ValidationTests:"Draft->Paid ok, Paid->Shipped ok, Draft->Delivered err, Delivered->Paid err"},{Code:"T03_PIPELINE_AGG",Title:"Transaction Filter, Transform & Aggregate Pipeline",Category:"pipeline",Difficulty:"medium",PromptSpec:"Define a Transaction structure (id, status in [Settled, Pending, Failed], amount > 0, feePct). Compute: (1) total net settled volume = sum of amount*(1 - feePct/100) for Settled transactions only, and (2) count of transactions with amount >= 1000. Include tests on >= 4 mixed transactions.",ValidationTests:"Exact net settled sum and high-amount count on mixed dataset"},{Code:"T04_WORKER_POOL",Title:"Bounded 4-Worker Parallel Pool with Retry & Timeout",Category:"concurrency",Difficulty:"hard",PromptSpec:"Implement a concurrent batch processor for a list of URL strings using a bounded pool of at most 4 workers, up to 3 retries (10ms backoff) and 1s per-attempt timeout calling a mock fetch function (returns 'OK:' + url, fails if url contains 'fail'). Preserve order and propagate error if any fails. Include tests.",ValidationTests:"4 URLs parallel preserving order; failing URL triggers retry and returns error"},{Code:"T05_MEMO_CACHE",Title:"Thread-Safe TTL Memoization Cache",Category:"logic",Difficulty:"medium",PromptSpec:"Implement a thread-safe memoized FX quote lookup `getRate(pair)` with a 5-minute TTL cache supporting USD/EUR (0.92), GBP/EUR (1.17), CHF/EUR (1.06), returning an error for unknown pairs. Verify repeated calls and unknown pair error in tests.",ValidationTests:"USD/EUR==0.92 cached hit; GBP/EUR==1.17; unknown pair error"},{Code:"T06_FINTECH_MINI",Title:"Mini FinTech Clearing (2 Validated Structs + FSM + Fees)",Category:"fsm",Difficulty:"medium",PromptSpec:"Implement Merchant (id len>2, email, dailyLimit>0) and PaymentTx (txId len>3, amount>0, country len>=2, status from FSM PayDraft->PayApproved|PayRejected, PayApproved->PaySettled) with validation, country-tiered fees (1.5% KP/IR, 0.35% IT/DE/FR, 0.8% else), and transition function. Include tests.",ValidationTests:"Struct validation, FSM transitions, country-tiered fee calculations"},{Code:"T07_JSON_REST",Title:"2 JSON HTTP Endpoints with Payload Validation",Category:"rest_memo",Difficulty:"hard",PromptSpec:"Implement an HTTP router with 2 JSON endpoints: (1) POST /api/quote taking {sku (len>2), qty (1..1000), unitPrice (>0)} returning {sku, total} with 10% discount if qty>=50 (400 on invalid), and (2) GET /api/rate?pair=USD/EUR returning {pair, rate} (400 on unknown). Include in-memory HTTP tests for 200 and 400.",ValidationTests:"POST /api/quote 200 & 400; GET /api/rate 200 & 400"},{Code:"T08_ALGO_NEUTRAL",Title:"Neutral Iterative Algorithm (Run-Length Encoding)",Category:"logic",Difficulty:"medium",PromptSpec:"Implement two pure iterative functions: (1) `rleEncode(s)` ('aaabbc'->'3a2b1c', ''->''), and (2) `rleDecode(s)` returning error on malformed input. Include tests for round-trip, empty string, and malformed input error.",ValidationTests:"rleEncode('aaabbc')=='3a2b1c'; round-trip decode; malformed error"}} {
+	_, _ = SaveBenchTask(t)
+}
+}
+F listProviderModelsMasked()->[]ProviderModel{
+rows := ListProviderModel("ORDER BY id ASC") ?? []ProviderModel{}
+for i := range rows { rows[i].ApiKey = maskKey(rows[i].ApiKey) }
+R rows
+}
+F saveProviderModel(p:ProviderModel)->?ProviderModel{
+p.Validate()!
+if p.Id > 0 && (strings.Contains(p.ApiKey,"****") || strings.TrimSpace(p.ApiKey) == "") {
+	old := GetProviderModel(p.Id) ?? p
+	p.ApiKey = old.ApiKey
+}
+saved := SaveProviderModel(p)!
+saved.ApiKey = maskKey(saved.ApiKey)
+R saved
+}
+F deleteProviderByID(id:s)->?DeleteRes{
+numId := strconv.Atoi(strings.TrimSpace(id))!
+if numId <= 0 { return DeleteRes{}, errors.New("invalid id") }
+DeleteProviderModel(numId)!
+R DeleteRes{Deleted:true,Id:id}
+}
+F listBenchTasksDB()->[]BenchTask{
+R ListBenchTask("ORDER BY code ASC") ?? []BenchTask{}
+}
+F saveBenchTaskDB(t:BenchTask)->?BenchTask{
+t.Validate()!
+R SaveBenchTask(t)!
+}
+F listBenchRunsDB(batch_id:s)->[]BenchRun{
+bid := strings.TrimSpace(batch_id)
+if bid != "" {
+	R ListBenchRun("batchId=? ORDER BY id DESC", bid) ?? []BenchRun{}
+}
+R ListBenchRun("ORDER BY id DESC LIMIT 500") ?? []BenchRun{}
+}
+F probeRuntime(name:s,bin:s,arg:s)->RuntimeInfo{
+if !SH.has(bin) { return RuntimeInfo{Name:name,Available:false,Command:bin,Version:"not found"} }
+out := SH.run("", 4, bin, arg)
+first := strings.TrimSpace(strings.Split(out.Out, "\n")[0])
+if len(first) > 64 { first = first[:64] }
+R RuntimeInfo{Name:name,Available:true,Command:bin,Version:first}
+}
+F detectLocalRuntimes()->[]RuntimeInfo{
+dp := findDensBinary()
+di := RuntimeInfo{Name:"dens",Available:dp!="",Command:dp,Version:"not found"}
+if dp != "" { di.Version = strings.TrimSpace(SH.run("", 4, dp, "version").Out) }
+R []RuntimeInfo{di,probeRuntime("go","go","version"),probeRuntime("python","python","--version"),probeRuntime("java","javac","-version"),probeRuntime("node/ts","node","--version")}
+}
+F callGeminiHTTP(p:ProviderModel,apiKey:s,sysPrompt:s,userPrompt:s)->LLMResult{
+base := strings.TrimRight(strings.TrimSpace(p.BaseUrl), "/")
+if base == "" { base = "https://generativelanguage.googleapis.com" }
+endpoint := base + "/v1beta/models/" + p.ModelId + ":generateContent?key=" + apiKey
+if strings.Contains(base, ":generateContent") { endpoint = base + "?key=" + apiKey }
+body := J.obj("system_instruction", J.obj("parts", J.arr(J.obj("text", sysPrompt))), "contents", J.arr(J.obj("role", "user", "parts", J.arr(J.obj("text", userPrompt)))), "generationConfig", J.obj("temperature", p.Temperature))
+res := NET.post(endpoint, body, nil, 90) !! e => return LLMResult{LatencyMs:res.LatencyMs,ErrMsg:e.Error()}
+txt := J.str(res.Body, "candidates.0.content.parts.0.text")
+if txt == "" { return LLMResult{LatencyMs:res.LatencyMs,ErrMsg:"risposta Gemini vuota"} }
+pt := J.int(res.Body, "usageMetadata.promptTokenCount")
+ct := J.int(res.Body, "usageMetadata.candidatesTokenCount")
+tot := J.int(res.Body, "usageMetadata.totalTokenCount")
+if tot == 0 { tot = pt + ct }
+R LLMResult{Text:txt,PromptTokens:pt,CachedTokens:J.int(res.Body,"usageMetadata.cachedContentTokenCount"),CompletionTokens:ct,TotalTokens:tot,LatencyMs:res.LatencyMs}
+}
+F callAnthropicHTTP(p:ProviderModel,apiKey:s,sysPrompt:s,userPrompt:s)->LLMResult{
+base := strings.TrimRight(strings.TrimSpace(p.BaseUrl), "/")
+if base == "" { base = "https://api.anthropic.com" }
+endpoint := base + "/v1/messages"
+if strings.HasSuffix(base, "/messages") { endpoint = base }
+body := J.obj("model", p.ModelId, "max_tokens", 4096, "temperature", p.Temperature, "system", sysPrompt, "messages", J.arr(J.obj("role", "user", "content", userPrompt)))
+res := NET.post(endpoint, body, NET.hdr("x-api-key", apiKey, "anthropic-version", "2023-06-01"), 90) !! e => return LLMResult{LatencyMs:res.LatencyMs,ErrMsg:e.Error()}
+txt := J.str(res.Body, "content.0.text")
+if txt == "" { return LLMResult{LatencyMs:res.LatencyMs,ErrMsg:"risposta Anthropic vuota"} }
+inT := J.int(res.Body, "usage.input_tokens")
+outT := J.int(res.Body, "usage.output_tokens")
+R LLMResult{Text:txt,PromptTokens:inT,CachedTokens:J.int(res.Body,"usage.cache_read_input_tokens"),CompletionTokens:outT,TotalTokens:inT+outT,LatencyMs:res.LatencyMs}
+}
+F callOpenAICompatHTTP(p:ProviderModel,apiKey:s,sysPrompt:s,userPrompt:s)->LLMResult{
+base := strings.TrimRight(strings.TrimSpace(p.BaseUrl), "/")
+if base == "" { base = "https://api.openai.com" }
+endpoint := base + "/v1/chat/completions"
+if strings.HasSuffix(base, "/chat/completions") { endpoint = base } else if strings.HasSuffix(base, "/v1") { endpoint = base + "/chat/completions" }
+hdrs := map[string]string{}
+if apiKey != "" { hdrs = NET.hdr("Authorization", "Bearer "+apiKey) }
+if strings.Contains(strings.ToLower(endpoint), "opencode.ai") { hdrs["x-opencode-session"] = "ses_dens_bench_arena" }
+body := J.obj("model", p.ModelId, "temperature", p.Temperature, "messages", J.arr(J.obj("role", "system", "content", sysPrompt), J.obj("role", "user", "content", userPrompt)))
+if strings.Contains(strings.ToLower(endpoint), "11434") { body["options"] = J.obj("num_ctx", 8192) }
+res := NET.post(endpoint, body, hdrs, 240) !! e => return LLMResult{LatencyMs:res.LatencyMs,ErrMsg:e.Error()}
+txt := J.str(res.Body, "choices.0.message.content")
+if txt == "" { return LLMResult{LatencyMs:res.LatencyMs,ErrMsg:"risposta OpenAI-compat vuota"} }
+pt := J.int(res.Body, "usage.prompt_tokens")
+ct := J.int(res.Body, "usage.completion_tokens")
+tot := J.int(res.Body, "usage.total_tokens")
+if tot == 0 { tot = pt + ct }
+R LLMResult{Text:txt,PromptTokens:pt,CachedTokens:J.int(res.Body,"usage.prompt_tokens_details.cached_tokens"),CompletionTokens:ct,TotalTokens:tot,LatencyMs:res.LatencyMs}
+}
+F callLLMProvider(p:ProviderModel,sysPrompt:s,userPrompt:s)->LLMResult{
+apiKey := resolveEnvSecret(p.ApiKey)
+pt := strings.ToLower(strings.TrimSpace(p.ProviderType))
+R ? pt=="google_gemini"=>callGeminiHTTP(p,apiKey,sysPrompt,userPrompt) | pt=="anthropic"=>callAnthropicHTTP(p,apiKey,sysPrompt,userPrompt) | _=>callOpenAICompatHTTP(p,apiKey,sysPrompt,userPrompt)
+}
+F toVerify(lang:s,code:s,o:ShOut)->VerifyOut{
+if o.Ok { return VerifyOut{Ok:true,Category:"NONE",Log:o.Out,Code:code,LatencyMs:o.LatencyMs} }
+R VerifyOut{Ok:false,Category:classifyError(lang,o.Out,o.TimedOut),Log:o.Out,Code:code,LatencyMs:o.LatencyMs}
+}
+F verifyCodeSandbox(lang:s,rawLLM:s)->VerifyOut{
+code := extractCodeBlock(rawLLM)
+if code == "" { return VerifyOut{Ok:false,Category:"EXTRACT_ERROR",Log:"Nessun blocco di codice estratto"} }
+tmp := os.MkdirTemp("", "dens_arena_*") !! e => return VerifyOut{Ok:false,Category:"COMPILE_ERROR",Log:e.Error(),Code:code}
+defer os.RemoveAll(tmp)
+if lang == "dens_native" || lang == "dens_zero_shot" || lang == "dens_few_shot" {
+	dbin := findDensBinary()
+	if dbin == "" { return VerifyOut{Ok:false,Category:"RUNTIME_MISSING",Log:"Binario dens non trovato",Code:code} }
+	fp := filepath.Join(tmp, "main.dens")
+	_ = os.WriteFile(fp, []byte(code+"\n"), 0644)
+	R toVerify("dens", code, SH.run(tmp, 30, dbin, "build", fp))
+}
+if lang == "go" {
+	if !SH.has("go") { return VerifyOut{Ok:false,Category:"RUNTIME_MISSING",Log:"go non trovato",Code:code} }
+	_ = os.WriteFile(filepath.Join(tmp,"go.mod"), []byte("module bench_sandbox\n\ngo 1.23\n"), 0644)
+	if strings.Contains(code, "func Test") {
+		_ = os.WriteFile(filepath.Join(tmp,"main_test.go"), []byte(code), 0644)
+		R toVerify("go", code, SH.run(tmp, 30, "go", "test", "-v", "./..."))
+	}
+	_ = os.WriteFile(filepath.Join(tmp,"main.go"), []byte(code), 0644)
+	R toVerify("go", code, SH.run(tmp, 30, "go", "run", "main.go"))
+}
+if lang == "python" {
+	py := "python"
+	if !SH.has(py) { py = "python3" }
+	if !SH.has(py) { return VerifyOut{Ok:false,Category:"RUNTIME_MISSING",Log:"python non trovato",Code:code} }
+	_ = os.WriteFile(filepath.Join(tmp,"main.py"), []byte(code), 0644)
+	if strings.Contains(code, "def test_") && SH.has("pytest") { R toVerify("python", code, SH.run(tmp, 30, "pytest", "-q", "main.py")) }
+	R toVerify("python", code, SH.run(tmp, 30, py, "main.py"))
+}
+if lang == "java" {
+	if !SH.has("javac") || !SH.has("java") { return VerifyOut{Ok:false,Category:"RUNTIME_MISSING",Log:"javac/java non trovati",Code:code} }
+	_ = os.WriteFile(filepath.Join(tmp,"Main.java"), []byte(code), 0644)
+	c := SH.run(tmp, 30, "javac", "Main.java")
+	if !c.Ok { return toVerify("java", code, c) }
+	r := SH.run(tmp, 30, "java", "-ea", "Main")
+	r.LatencyMs += c.LatencyMs
+	R toVerify("java", code, r)
+}
+if lang == "typescript" {
+	if !SH.has("node") { return VerifyOut{Ok:false,Category:"RUNTIME_MISSING",Log:"node non trovato",Code:code} }
+	_ = os.WriteFile(filepath.Join(tmp,"main.ts"), []byte(code), 0644)
+	o := SH.run(tmp, 30, "node", "--experimental-strip-types", "main.ts")
+	if !o.Ok && strings.Contains(o.Out, "bad option") && SH.has("npx") { o = SH.run(tmp, 30, "npx", "--yes", "tsx", "main.ts") }
+	R toVerify("typescript", code, o)
+}
+R VerifyOut{Ok:false,Category:"COMPILE_ERROR",Log:"Linguaggio non supportato: "+lang,Code:code}
+}
+F executeRunLifecycle(run:BenchRun,mdl:ProviderModel,task:BenchTask,maxRetries:i,densSpec:s)->BenchRun{
+tStart := time.Now()
+if maxRetries < 1 { maxRetries = 1 }
+promptLang := run.TargetLang
+if strings.HasPrefix(promptLang, "dens_") && strings.Contains(strings.ToLower(mdl.ModelId), "dens-coder") { promptLang = "dens_native" }
+sysPrompt := buildSystemPrompt(promptLang, densSpec)
+userPrompt := fmt.Sprintf("Task [%s - %s]:\n%s\n\nExpected Verification Criteria:\n%s", task.Code, task.Title, task.PromptSpec, task.ValidationTests)
+run.Status = transitionRunState(run.Status, Running) ?? run.Status
+_, _ = SaveBenchRun(run)
+curPrompt := userPrompt
+loop(att:=1,att<=maxRetries)->att++ {
+	run.Attempts = att
+	resp := callLLMProvider(mdl, sysPrompt, curPrompt)
+	run.PromptTokens += resp.PromptTokens
+	run.CachedTokens += resp.CachedTokens
+	run.CompletionTokens += resp.CompletionTokens
+	run.TotalTokens += resp.TotalTokens
+	run.LlmLatencyMs += resp.LatencyMs
+	if resp.ErrMsg != "" {
+		run.ErrorCategory = "API_ERROR"
+		run.ErrorLog = resp.ErrMsg
+		run.Status = transitionRunState(run.Status, Failed) ?? Failed
+		run.TotalDurationMs = int(time.Since(tStart).Milliseconds())
+		_, _ = SaveBenchRun(run)
+		R run
+	}
+	run.Status = transitionRunState(run.Status, Verifying) ?? Verifying
+	_, _ = SaveBenchRun(run)
+	vres := verifyCodeSandbox(run.TargetLang, resp.Text)
+	run.VerifyLatencyMs += vres.LatencyMs
+	run.GeneratedCode = vres.Code
+	run.CodeChars = len(vres.Code)
+	if strings.TrimSpace(vres.Code) != "" { run.CodeLines = len(strings.Split(strings.TrimSpace(vres.Code), "\n")) }
+	run.ErrorCategory = vres.Category
+	run.ErrorLog = vres.Log
+	if vres.Ok {
+		run.PassFinal = true
+		if att == 1 { run.PassAt1 = true }
+		run.Status = transitionRunState(run.Status, Passed) ?? Passed
+		run.TotalDurationMs = int(time.Since(tStart).Milliseconds())
+		_, _ = SaveBenchRun(run)
+		R run
+	}
+	if vres.Category == "RUNTIME_MISSING" || att >= maxRetries {
+		run.Status = transitionRunState(run.Status, Failed) ?? Failed
+		run.TotalDurationMs = int(time.Since(tStart).Milliseconds())
+		_, _ = SaveBenchRun(run)
+		R run
+	}
+	run.Status = transitionRunState(run.Status, Retrying) ?? Retrying
+	_, _ = SaveBenchRun(run)
+	run.Status = transitionRunState(run.Status, Running) ?? Running
+	curPrompt = fmt.Sprintf("%s\n\n=== PREVIOUS ATTEMPT %d FAILED (%s) ===\nCode:\n```\n%s\n```\nCompiler/Test stderr:\n%s\n\nFix the exact error above and output ONLY the complete corrected code inside a single markdown code block.", userPrompt, att, vres.Category, vres.Code, vres.Log)
+}
+R run
+}
+F modelLane(m:ProviderModel)->s{
+u := strings.ToLower(m.BaseUrl)
+R ? strings.Contains(u,"localhost")||strings.Contains(u,"127.0.0.1")=>"local_gpu" | _=>fmt.Sprintf("cloud_%d", m.Id)
+}
+F pickNextQueuedForLane(lane:s)->?BatchJob{
+runs := ListBenchRun("status='Queued' ORDER BY id ASC") ?? []BenchRun{}
+if len(runs) == 0 { return BatchJob{}, errors.New("empty") }
+taskMap := map[string]BenchTask{}
+for _, t := range listBenchTasksDB() { taskMap[t.Code] = t }
+for _, r := range runs {
+	queueMu.Lock()
+	isAct := activeModels[r.ModelId]
+	queueMu.Unlock()
+	if !isAct { continue }
+	mdl := GetProviderModel(r.ModelId) !! _ => continue
+	if modelLane(mdl) != lane { continue }
+	tsk, ok := taskMap[r.TaskCode]
+	if !ok { continue }
+	R BatchJob{Run:r,Model:mdl,Task:tsk}
+}
+return BatchJob{}, errors.New("none")
+}
+F ensureLaneWorker(lane:s){
+queueMu.Lock()
+if runningLanes[lane] { queueMu.Unlock(); return }
+runningLanes[lane] = true
+queueMu.Unlock()
+spawn {
+	densSpec := readDensSpecText()
+	for {
+		jb, err := pickNextQueuedForLane(lane)
+		if err != nil {
+			queueMu.Lock()
+			runningLanes[lane] = false
+			queueMu.Unlock()
+			return
+		}
+		queueMu.Lock()
+		mr := queueMaxRetries
+		queueMu.Unlock()
+		executeRunLifecycle(jb.Run, jb.Model, jb.Task, mr, densSpec)
+	}
+}
+}
+F apiQueueState()->[]ModelProgress{
+runs := ListBenchRun("ORDER BY id ASC") ?? []BenchRun{}
+mMap := map[int]*ModelProgress{}
+order := []int{}
+for _, r := range runs {
+	mp, ok := mMap[r.ModelId]
+	if !ok {
+		queueMu.Lock()
+		act := activeModels[r.ModelId]
+		queueMu.Unlock()
+		mp = &ModelProgress{ModelId:r.ModelId,ModelName:r.ModelName,Active:act}
+		mMap[r.ModelId] = mp
+		order = append(order, r.ModelId)
+	}
+	mp.Total++
+	if r.Status == Passed { mp.Passed++ } else if r.Status == Failed { mp.Failed++ } else if r.Status == Skipped { mp.Skipped++ } else if r.Status == Queued { mp.Queued++ } else { mp.Running++ }
+}
+out := []ModelProgress{}
+for _, id := range order { out = append(out, *mMap[id]) }
+R out
+}
+F apiQueueToggle(req:QueueToggleReq)->?ActionRes{
+mdl := GetProviderModel(req.ModelId) !! _ => return ActionRes{}, errors.New("modello non trovato")
+queueMu.Lock()
+activeModels[req.ModelId] = req.Active
+queueMu.Unlock()
+if req.Active {
+	ensureLaneWorker(modelLane(mdl))
+	R ActionRes{Ok:true,Count:1,Message:"Avviato " + mdl.Name}
+}
+R ActionRes{Ok:true,Count:0,Message:"In pausa " + mdl.Name}
+}
+F apiSkipRun(req:SkipRunReq)->?ActionRes{
+r := GetBenchRun(req.RunId) !! _ => return ActionRes{}, errors.New("run non trovato")
+if r.Status == Passed || r.Status == Failed { return ActionRes{Ok:false,Message:"Run gia terminato"}, nil }
+r.Status = Skipped
+r.ErrorCategory = "NONE"
+r.ErrorLog = "Skipped by user"
+_, _ = SaveBenchRun(r)
+R ActionRes{Ok:true,Count:1,Message:fmt.Sprintf("Run #%d skippato", r.Id)}
+}
+F apiRetryFailed(req:RetryFailedReq)->?ActionRes{
+if req.MaxRetries > 0 { queueMu.Lock(); queueMaxRetries = req.MaxRetries; queueMu.Unlock() }
+runs := ListBenchRun("status='Failed' ORDER BY id ASC") ?? []BenchRun{}
+cnt := 0
+touchedModels := map[int]bool{}
+for _, r := range runs {
+	if req.RunId > 0 && r.Id != req.RunId { continue }
+	if req.ModelId > 0 && r.ModelId != req.ModelId { continue }
+	if strings.TrimSpace(req.BatchId) != "" && r.BatchId != strings.TrimSpace(req.BatchId) { continue }
+	r.Status = Queued
+	r.Attempts = 0
+	r.PassAt1 = false
+	r.PassFinal = false
+	r.PromptTokens = 0
+	r.CachedTokens = 0
+	r.CompletionTokens = 0
+	r.TotalTokens = 0
+	r.LlmLatencyMs = 0
+	r.VerifyLatencyMs = 0
+	r.TotalDurationMs = 0
+	r.ErrorCategory = "NONE"
+	r.ErrorLog = ""
+	r.GeneratedCode = ""
+	r.CodeLines = 0
+	r.CodeChars = 0
+	if _, err := SaveBenchRun(r); err == nil {
+		cnt++
+		touchedModels[r.ModelId] = true
+	}
+}
+for mid := range touchedModels {
+	queueMu.Lock()
+	activeModels[mid] = true
+	queueMu.Unlock()
+	if mdl, err := GetProviderModel(mid); err == nil { ensureLaneWorker(modelLane(mdl)) }
+}
+R ActionRes{Ok:true,Count:cnt,Message:fmt.Sprintf("Rimessi in coda %d run falliti", cnt)}
+}
+F startBenchBatch(req:RunBatchReq)->?BatchStartRes{
+req.Validate()!
+if len(req.ModelIds) == 0 || len(req.TaskCodes) == 0 || len(req.Modes) == 0 { return BatchStartRes{}, errors.New("seleziona almeno 1 modello, 1 task e 1 linguaggio") }
+queueMu.Lock()
+queueMaxRetries = req.MaxRetries
+queueMu.Unlock()
+taskMap := map[string]BenchTask{}
+for _, t := range listBenchTasksDB() { taskMap[t.Code] = t }
+batchID := "B-" + time.Now().Format("20060102-150405")
+now := time.Now().UTC().Format(time.RFC3339)
+totalCreated := 0
+lanesToStart := map[string]bool{}
+for _, mid := range req.ModelIds {
+	mdl := GetProviderModel(mid) !! _ => continue
+	queueMu.Lock()
+	activeModels[mdl.Id] = true
+	queueMu.Unlock()
+	lanesToStart[modelLane(mdl)] = true
+	for _, tc := range req.TaskCodes {
+		tsk, ok2 := taskMap[tc]
+		if !ok2 { continue }
+		for _, lang := range req.Modes {
+			r := BenchRun{BatchId:batchID,Timestamp:now,ModelId:mdl.Id,ModelName:mdl.Name,TaskCode:tsk.Code,TargetLang:lang,Status:Queued,ErrorCategory:"NONE"}
+			if _, err := SaveBenchRun(r); err == nil { totalCreated++ }
+		}
+	}
+}
+if totalCreated == 0 { return BatchStartRes{}, errors.New("nessuna combinazione valida") }
+for lane := range lanesToStart { ensureLaneWorker(lane) }
+R BatchStartRes{BatchId:batchID,TotalRuns:totalCreated,Status:"STARTED"}
+}
+F generateMarkdownReport(batch_id:s)->s{
+runs := listBenchRunsDB(batch_id)
+var sb strings.Builder
+sb.WriteString("# Dens Bench Arena - Multi-Language LLM Benchmark Report\n\n")
+if batch_id != "" { sb.WriteString(fmt.Sprintf("- **Batch ID:** `%s`\n", batch_id)) } else { sb.WriteString("- **Scope:** All Recorded Batches\n") }
+sb.WriteString(fmt.Sprintf("- **Generated:** %s | **Total Runs:** %d\n\n", time.Now().Format("2006-01-02 15:04:05"), len(runs)))
+groups := map[string][]BenchRun{}
+keys := []string{}
+errCounts := map[string]map[string]int{}
+langSet := map[string]bool{}
+byLangPrompt := map[string]int{}
+byLangOut := map[string]int{}
+byLangCnt := map[string]int{}
+for _, r := range runs {
+	k := r.ModelName + "||" + r.TargetLang
+	if _, ex := groups[k]; !ex { keys = append(keys, k) }
+	groups[k] = append(groups[k], r)
+	langSet[r.TargetLang] = true
+	byLangPrompt[r.TargetLang] += r.PromptTokens
+	byLangOut[r.TargetLang] += r.CompletionTokens
+	byLangCnt[r.TargetLang]++
+	if errCounts[r.TargetLang] == nil { errCounts[r.TargetLang] = map[string]int{} }
+	if r.ErrorCategory != "" && r.ErrorCategory != "NONE" { errCounts[r.TargetLang][r.ErrorCategory]++ }
+}
+sort.Strings(keys)
+sb.WriteString("## 1. Comparative Matrix (Model x Language)\n\n| Model | Language | Runs | Pass@1 | Pass@k | Avg Prompt Tok | Avg Output Tok | Avg Total Tok | Avg Latency |\n|---|---|---:|---:|---:|---:|---:|---:|---:|\n")
+for _, k := range keys {
+	parts := strings.SplitN(k, "||", 2)
+	gr := groups[k]
+	n := float64(len(gr))
+	p1Cnt := gr | ?(.passAt1) | count
+	pfCnt := gr | ?(.passFinal) | count
+	sumP := gr | @(.promptTokens) | sum
+	sumO := gr | @(.completionTokens) | sum
+	sumT := gr | @(.totalTokens) | sum
+	sumL := gr | @(.llmLatencyMs) | sum
+	sb.WriteString(fmt.Sprintf("| %s | `%s` | %d | **%.1f%%** | **%.1f%%** | %.0f | **%.0f** | %.0f | %.0f ms |\n", parts[0], parts[1], len(gr), float64(p1Cnt)/n*100.0, float64(pfCnt)/n*100.0, float64(sumP)/n, float64(sumO)/n, float64(sumT)/n, float64(sumL)/n))
+}
+sb.WriteString("\n## 2. Error Category Breakdown by Language\n\n| Language | SYNTAX | TYPE | COMPILE | TEST_FAIL | EXTRACT | API_ERR | TIMEOUT | RUNTIME_MISSING |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|\n")
+langs := []string{}
+for l := range langSet { langs = append(langs, l) }
+sort.Strings(langs)
+for _, l := range langs {
+	ec := errCounts[l]
+	sb.WriteString(fmt.Sprintf("| `%s` | %d | %d | %d | %d | %d | %d | %d | %d |\n", l, ec["SYNTAX_ERROR"], ec["TYPE_ERROR"], ec["COMPILE_ERROR"], ec["TEST_FAIL"], ec["EXTRACT_ERROR"], ec["API_ERROR"], ec["TIMEOUT"], ec["RUNTIME_MISSING"]))
+}
+sb.WriteString("\n## 3. Break-Even Analysis (Dens System Prompt Overhead vs Output Token Savings)\n\n")
+densKey := "dens_native"
+if byLangCnt[densKey] == 0 { densKey = "dens_few_shot" }
+if byLangCnt[densKey] == 0 { densKey = "dens_zero_shot" }
+if byLangCnt[densKey] > 0 {
+	dPrompt := float64(byLangPrompt[densKey]) / float64(byLangCnt[densKey])
+	dOut := float64(byLangOut[densKey]) / float64(byLangCnt[densKey])
+	sb.WriteString(fmt.Sprintf("Baseline Dens mode: **`%s`** (avg prompt: %.0f tok, avg output: %.0f tok).\n\n| Compared Against | Prompt Overhead (tok) | Output Saved / Task (tok) | Break-Even (Tasks) |\n|---|---:|---:|---:|\n", densKey, dPrompt, dOut))
+	for _, l := range langs {
+		if strings.HasPrefix(l, "dens_") { continue }
+		oPrompt := float64(byLangPrompt[l]) / float64(byLangCnt[l])
+		oOut := float64(byLangOut[l]) / float64(byLangCnt[l])
+		ov := int(math.Max(0, dPrompt-oPrompt))
+		be := calcBreakEven(ov, dOut, oOut)
+		beStr := "N/A"
+		if be > 0 { beStr = fmt.Sprintf("**%d tasks**", be) }
+		sb.WriteString(fmt.Sprintf("| `%s` | +%d | %+.1f | %s |\n", l, ov, oOut-dOut, beStr))
+	}
+}
+R sb.String()
+}
+F generateCSVReport(batch_id:s)->s{
+runs := listBenchRunsDB(batch_id)
+var buf bytes.Buffer
+w := csv.NewWriter(&buf)
+_ = w.Write([]string{"id","batch_id","timestamp","model_name","task_code","target_lang","status","prompt_tokens","cached_tokens","completion_tokens","total_tokens","llm_latency_ms","verify_latency_ms","total_duration_ms","pass_at_1","pass_final","attempts","error_category","code_lines","code_chars"})
+for _, r := range runs {
+	_ = w.Write([]string{strconv.Itoa(r.Id),r.BatchId,r.Timestamp,r.ModelName,r.TaskCode,r.TargetLang,string(r.Status),strconv.Itoa(r.PromptTokens),strconv.Itoa(r.CachedTokens),strconv.Itoa(r.CompletionTokens),strconv.Itoa(r.TotalTokens),strconv.Itoa(r.LlmLatencyMs),strconv.Itoa(r.VerifyLatencyMs),strconv.Itoa(r.TotalDurationMs),strconv.FormatBool(r.PassAt1),strconv.FormatBool(r.PassFinal),strconv.Itoa(r.Attempts),r.ErrorCategory,strconv.Itoa(r.CodeLines),strconv.Itoa(r.CodeChars)})
+}
+w.Flush()
+R buf.String()
+}
+F apiTestModel(req:TestConnReq)->?TestConnRes{
+req.Validate()!
+pm := ProviderModel{Id:req.Id,Name:req.Name,ProviderType:req.ProviderType,BaseUrl:req.BaseUrl,ModelId:req.ModelId,ApiKey:req.ApiKey,Temperature:0.0}
+if req.Id > 0 && strings.TrimSpace(req.ApiKey) == "" {
+	pm = GetProviderModel(req.Id) ?? pm
+}
+resp := callLLMProvider(pm, "Reply with the single word OK.", "Ping")
+if resp.ErrMsg != "" { return TestConnRes{Ok:false,LatencyMs:resp.LatencyMs,Model:pm.ModelId,Error:resp.ErrMsg}, nil }
+R TestConnRes{Ok:true,LatencyMs:resp.LatencyMs,Model:pm.ModelId,Reply:strings.TrimSpace(resp.Text)}
+}
+HTTP G / serveUI as text/html
+HTTP G /api/runtimes detectLocalRuntimes
+HTTP G /api/models listProviderModelsMasked
+HTTP P /api/models/save saveProviderModel
+HTTP D /api/models/delete deleteProviderByID
+HTTP P /api/models/test apiTestModel
+HTTP G /api/tasks listBenchTasksDB
+HTTP P /api/tasks/save saveBenchTaskDB
+HTTP G /api/runs listBenchRunsDB
+HTTP P /api/bench/run startBenchBatch
+HTTP G /api/queue/state apiQueueState
+HTTP P /api/queue/toggle apiQueueToggle
+HTTP P /api/bench/skip apiSkipRun
+HTTP P /api/bench/retry_failed apiRetryFailed
+HTTP G /api/bench/export/md generateMarkdownReport as text/markdown
+HTTP G /api/bench/export/csv generateCSVReport as text/csv
+F main(){
+port := flag.Int("port", 8095, "HTTP port")
+dbPath := flag.String("db", "dens_bench_arena.db", "SQLite DB path")
+rootDir := flag.String("root", ".", "Dens repository root")
+flag.Parse()
+densRoot = *rootDir
+_ = initArenaDB(*dbPath) !! e => { fmt.Println("DB error:", e); os.Exit(1) }
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+fmt.Printf("Dens Bench Arena (Dens v2.0 native binary) -> http://localhost:%d (db: %s)\n", *port, *dbPath)
+http.ListenAndServe(fmt.Sprintf(":%d", *port), mux) !! e => { fmt.Println("Server error:", e); os.Exit(1) }
+}
+TEST benchArenaE2E{
+Queued.CanTransition(Running)!ok
+Running.CanTransition(Verifying)!ok
+Verifying.CanTransition(Retrying)!ok
+Verifying.CanTransition(Passed)!ok
+Queued.CanTransition(Passed)!err
+classifyError("python","AssertionError: expected 0.25",false)=="TEST_FAIL"
+classifyError("typescript","error TS2322: Type string is not assignable",false)=="TYPE_ERROR"
+classifyError("python","SyntaxError: invalid syntax",false)=="SYNTAX_ERROR"
+classifyError("go","killed",true)=="TIMEOUT"
+calcBreakEven(1200,250,650)==3
+calcBreakEven(1200,500,400)==-1
+tmpDB := filepath.Join(t.TempDir(), "arena_test.db")
+if _, err := initArenaDB(tmpDB); err != nil { t.Fatalf("init db: %v", err) }
+defer arenaDB.Close()
+tasks := listBenchTasksDB()
+if len(tasks) != 8 { t.Fatalf("expected 8 seeded tasks, got %d", len(tasks)) }
+attempt := 0
+mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	msgs, _ := body["messages"].([]any)
+	sysTxt := ""
+	if len(msgs) > 0 { if m0, ok := msgs[0].(map[string]any); ok { sysTxt, _ = m0["content"].(string) } }
+	w.Header().Set("Content-Type", "application/json")
+	if strings.Contains(sysTxt, "Python") {
+		attempt++
+		code := "```python\ndef calc(x):\n    return 0\nassert calc(1000) == 0.25\n```"
+		if attempt >= 2 { code = "```python\ndef calc(x):\n    return 0.25 if x >= 1000 else 0.0\nassert calc(1000) == 0.25\n```" }
+		_ = json.NewEncoder(w).Encode(J.obj("choices", J.arr(J.obj("message", J.obj("content", code))), "usage", J.obj("prompt_tokens", 180, "completion_tokens", 90, "total_tokens", 270)))
+		return
+	}
+	densCode := "```dens\nM demo\nF calc(a:f)->f{\nR ? a>=1000=>0.25 | _=>0.0\n}\nTEST demo{\ncalc(1000)==0.25\n}\n```"
+	_ = json.NewEncoder(w).Encode(J.obj("choices", J.arr(J.obj("message", J.obj("content", densCode))), "usage", J.obj("prompt_tokens", 900, "completion_tokens", 35, "total_tokens", 935)))
+}))
+defer mockSrv.Close()
+mdl, err := saveProviderModel(ProviderModel{Name:"Mock-OpenCode",ProviderType:"openai_compat",BaseUrl:mockSrv.URL,ModelId:"mock-1",ApiKey:"test-key",Temperature:0.0,Enabled:true})
+if err != nil { t.Fatalf("save model: %v", err) }
+savedMdl, _ := GetProviderModel(mdl.Id)
+rPy, _ := SaveBenchRun(BenchRun{BatchId:"B-TEST",Timestamp:"2026-12-13T19:00:00Z",ModelId:savedMdl.Id,ModelName:savedMdl.Name,TaskCode:"T01_GUARD_SCORING",TargetLang:"python",Status:Queued,ErrorCategory:"NONE"})
+rPy = executeRunLifecycle(rPy, savedMdl, tasks[0], 3, "spec")
+if rPy.Status != Passed || rPy.PassAt1 || !rPy.PassFinal || rPy.Attempts != 2 || rPy.TotalTokens != 540 { t.Fatalf("python retry run mismatch: %+v", rPy) }
+if findDensBinary() != "" {
+	rDn, _ := SaveBenchRun(BenchRun{BatchId:"B-TEST",Timestamp:"2026-12-13T19:00:01Z",ModelId:savedMdl.Id,ModelName:savedMdl.Name,TaskCode:"T01_GUARD_SCORING",TargetLang:"dens_few_shot",Status:Queued,ErrorCategory:"NONE"})
+	rDn = executeRunLifecycle(rDn, savedMdl, tasks[0], 3, "spec")
+	if rDn.Status != Passed || !rDn.PassAt1 || rDn.Attempts != 1 || rDn.CompletionTokens != 35 { t.Fatalf("dens run mismatch: %+v", rDn) }
+}
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+wMd := httptest.NewRecorder()
+mux.ServeHTTP(wMd, httptest.NewRequest("GET", "/api/bench/export/md?batch_id=B-TEST", nil))
+if wMd.Code != 200 || !strings.Contains(wMd.Body.String(), "Comparative Matrix") || !strings.Contains(wMd.Body.String(), "Break-Even Analysis") { t.Fatalf("md export failed: %d %s", wMd.Code, wMd.Body.String()) }
+wCsv := httptest.NewRecorder()
+mux.ServeHTTP(wCsv, httptest.NewRequest("GET", "/api/bench/export/csv?batch_id=B-TEST", nil))
+if wCsv.Code != 200 || !strings.Contains(wCsv.Body.String(), "T01_GUARD_SCORING") { t.Fatalf("csv export failed: %d %s", wCsv.Code, wCsv.Body.String()) }
+}

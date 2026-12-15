@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dens Eval Harness v2 — Hidden Tests & Runtime Speed</title>
+<style>
+  :root {
+    --bg: #0b1020; --panel: #121a2e; --panel2: #18233d; --border: #263456;
+    --text: #e6edf7; --muted: #93a4c4; --accent: #38bdf8; --accent2: #818cf8;
+    --ok: #22c55e; --warn: #f59e0b; --err: #ef4444; --chip: #1e2d4d;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: Inter, Segoe UI, system-ui, sans-serif; background: var(--bg); color: var(--text); font-size: 14px; }
+  header { background: linear-gradient(90deg,#0f172a,#172554); border-bottom: 1px solid var(--border); padding: 14px 22px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.2px; }
+  .badge { font-size: 11px; padding: 3px 8px; border-radius: 999px; background: var(--chip); color: var(--accent); border: 1px solid #2b4570; font-weight: 600; }
+  .tabs { display: flex; gap: 8px; }
+  .tab-btn { background: transparent; color: var(--muted); border: 1px solid var(--border); padding: 7px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; }
+  .tab-btn.active { background: var(--accent); color: #071222; border-color: var(--accent); }
+  main { max-width: 1440px; margin: 0 auto; padding: 18px 22px; }
+  .tab-pane { display: none; }
+  .tab-pane.active { display: block; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+  .card h2 { margin: 0 0 12px; font-size: 15px; display: flex; align-items: center; justify-content: space-between; }
+  .grid-2 { display: grid; grid-template-columns: 1.15fr 1fr; gap: 16px; }
+  @media (max-width: 980px) { .grid-2 { grid-template-columns: 1fr; } }
+  label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; font-weight: 600; }
+  select, input[type=text], input[type=password], input[type=number] {
+    width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 10px; font-size: 13px;
+  }
+  .checklist { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+  .chk-pill { display: inline-flex; align-items: center; gap: 6px; background: var(--panel2); border: 1px solid var(--border); padding: 6px 10px; border-radius: 8px; cursor: pointer; font-size: 12px; user-select: none; }
+  .chk-pill input { accent-color: var(--accent); }
+  .btn { background: var(--accent); color: #071222; border: none; padding: 9px 16px; border-radius: 8px; font-weight: 700; cursor: pointer; font-size: 13px; }
+  .btn:hover { filter: brightness(1.08); }
+  .btn-sec { background: var(--panel2); color: var(--text); border: 1px solid var(--border); padding: 7px 12px; border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 12px; }
+  .btn-sm { padding: 4px 8px; font-size: 11px; border-radius: 6px; }
+  .run-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0 12px; }
+  .run-filters select { width: auto; min-width: 150px; }
+  .run-count { font-size: 12px; color: var(--muted); margin-left: 4px; }
+  .btn-ok { background: rgba(34,197,94,.16); color: #4ade80; border: 1px solid rgba(34,197,94,.4); }
+  .btn-warn { background: rgba(245,158,11,.16); color: #fbbf24; border: 1px solid rgba(245,158,11,.4); }
+  .btn-err { background: rgba(239,68,68,.16); color: #f87171; border: 1px solid rgba(239,68,68,.4); }
+  .spec-box { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-size: 12px; color: #cbd5e1; white-space: pre-wrap; max-height: 210px; overflow: auto; font-family: ui-monospace, Consolas, monospace; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+  th { color: var(--muted); font-weight: 600; font-size: 11.5px; text-transform: uppercase; letter-spacing: .3px; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .st { font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 999px; display: inline-block; }
+  .st-Passed { background: rgba(34,197,94,.18); color: #4ade80; }
+  .st-Failed { background: rgba(239,68,68,.18); color: #f87171; }
+  .st-Running, .st-Verifying, .st-Retrying { background: rgba(56,189,248,.18); color: #38bdf8; }
+  .st-Queued { background: rgba(148,163,184,.18); color: #cbd5e1; }
+  .st-Skipped { background: rgba(245,158,11,.18); color: #fbbf24; }
+  .rt-chip { font-weight: 700; color: #34d399; font-family: ui-monospace, Consolas, monospace; }
+  .tok-chip { font-weight: 700; color: #38bdf8; font-family: ui-monospace, Consolas, monospace; }
+  .queue-bar { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+  .q-card { background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; display: flex; align-items: center; gap: 10px; font-size: 12px; }
+  .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,.72); display: none; align-items: center; justify-content: center; z-index: 99; padding: 20px; }
+  .modal-bg.open { display: flex; }
+  .modal { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; max-width: 960px; width: 100%; max-height: 88vh; overflow: auto; padding: 18px; }
+  pre.code { background: #070b16; border: 1px solid var(--border); border-radius: 8px; padding: 12px; overflow: auto; font-size: 12px; color: #e2e8f0; white-space: pre-wrap; }
+  .rt-pills { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pill-ok { background: rgba(34,197,94,.14); border: 1px solid rgba(34,197,94,.4); color: #4ade80; padding: 4px 10px; border-radius: 999px; font-size: 11.5px; }
+  .pill-err { background: rgba(239,68,68,.14); border: 1px solid rgba(239,68,68,.4); color: #f87171; padding: 4px 10px; border-radius: 999px; font-size: 11.5px; }
+  #toast { position: fixed; bottom: 20px; right: 20px; background: #0f172a; color: #e2e8f0; border: 1px solid var(--accent); border-radius: 10px; padding: 10px 16px; font-size: 13px; font-weight: 600; box-shadow: 0 8px 24px rgba(0,0,0,.5); z-index: 999; display: none; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1>⚡ Dens Eval Harness <span class="badge">v2 · Hidden External Tests + Runtime ms</span></h1>
+  </div>
+  <div class="tabs">
+    <button class="tab-btn active" onclick="showTab('duel', this)">⚡ Duello Singolo Task</button>
+    <button class="tab-btn" onclick="showTab('matrix', this)">📊 Storico &amp; Export</button>
+    <button class="tab-btn" onclick="showTab('models', this)">⚙ Modelli &amp; Runtime</button>
+  </div>
+</header>
+
+<main>
+  <!-- TAB 1: SINGLE TASK DUEL -->
+  <section id="tab-duel" class="tab-pane active">
+    <div class="card">
+      <h2>
+        <span>1. Scegli 1 Singolo Task e Lancia il Duello</span>
+        <span style="font-size:12px;color:var(--muted);font-weight:400;">L'IA scrive SOLO codice produzione — i test nascosti sono identici per tutti i linguaggi</span>
+      </h2>
+      <div class="grid-2">
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+            <label style="margin:0;">Task con Hidden Test Harness (selezione multipla)</label>
+            <div style="display:flex;gap:6px;">
+              <button class="btn-sec btn-sm" type="button" onclick="setAllTasks(true)">Tutti</button>
+              <button class="btn-sec btn-sm" type="button" onclick="setAllTasks(false)">Nessuno</button>
+            </div>
+          </div>
+          <div id="taskChecks" class="checklist"></div>
+          <div style="margin-top:10px;">
+            <label>Anteprima Specifica &amp; Contratto (clicca un task per vederlo)</label>
+            <div id="taskSpecBox" class="spec-box">Caricamento...</div>
+          </div>
+        </div>
+        <div>
+          <label>Modelli da sfidare (auto-importati dall'Arena)</label>
+          <div id="modelChecks" class="checklist"></div>
+
+          <label style="margin-top:12px;">Linguaggi da confrontare</label>
+          <div id="langChecks" class="checklist">
+            <label class="chk-pill"><input type="checkbox" value="dens_few_shot" checked> dens_few_shot</label>
+            <label class="chk-pill"><input type="checkbox" value="dens_strict"> 🔒 dens_strict (solo Dens, vieta Go)</label>
+            <label class="chk-pill"><input type="checkbox" value="dens_zero_shot"> dens_zero_shot</label>
+            <label class="chk-pill"><input type="checkbox" value="go" checked> go</label>
+            <label class="chk-pill"><input type="checkbox" value="go_few_shot"> go_few_shot</label>
+            <label class="chk-pill"><input type="checkbox" value="python" checked> python</label>
+            <label class="chk-pill"><input type="checkbox" value="python_few_shot"> python_few_shot</label>
+            <label class="chk-pill"><input type="checkbox" value="java"> java</label>
+            <label class="chk-pill"><input type="checkbox" value="typescript"> typescript</label>
+          </div>
+
+          <div style="display:flex;gap:12px;align-items:flex-end;margin-top:14px;flex-wrap:wrap;">
+            <div style="width:110px;">
+              <label for="maxRetries">Max Tentativi</label>
+              <input id="maxRetries" type="number" min="1" max="5" value="3">
+            </div>
+            <button class="btn" onclick="launchDuel()">⚡ Lancia Duello sui Task Selezionati</button>
+            <button class="btn-sec" onclick="retryAllFailed()">🔁 Rilancia Falliti</button>
+          </div>
+          <div id="duelMsg" style="margin-top:8px;font-size:12px;color:var(--accent);"></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="queueBar" class="queue-bar"></div>
+
+    <div class="card">
+      <h2>
+        <span>2. Risultati Live (Hidden Harness + Pure Code Tok + Velocità Runtime)</span>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button class="btn-sec btn-sm" onclick="refreshAll()">↻ Aggiorna</button>
+        </div>
+      </h2>
+      <div class="run-filters">
+        <select id="duelFilter" onchange="onRunFilter()" title="Duello"><option value="">Tutti i duelli</option></select>
+        <select id="modelFilter" onchange="onRunFilter()" title="Modello"><option value="">Tutti i modelli</option></select>
+        <select id="taskFilter" onchange="onRunFilter()" title="Task"><option value="">Tutti i task</option></select>
+        <select id="langFilter" onchange="onRunFilter()" title="Linguaggio"><option value="">Tutti i linguaggi</option></select>
+        <select id="statusFilter" onchange="onRunFilter()" title="Stato"><option value="">Tutti gli stati</option></select>
+        <select id="opsFilter" onchange="onRunFilter()" title="Uso delle macro Dens">
+          <option value="">Macro: tutte</option>
+          <option value="with">Dens con macro</option>
+          <option value="without">Dens senza macro</option>
+        </select>
+        <label class="chk-pill" style="padding:5px 9px;"><input type="checkbox" id="showArchived" onchange="onRunFilter()"> 📦 Mostra archiviati</label>
+        <button class="btn-sec btn-sm" onclick="resetRunFilters()">✕ Azzera filtri</button>
+        <span id="runCount" class="run-count"></span>
+      </div>
+      <div style="overflow:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Duello / Task</th>
+              <th>Modello</th>
+              <th>Linguaggio</th>
+              <th>Hidden Harness</th>
+              <th class="num">Tent.</th>
+              <th class="num" title="Metrica principale: token del codice estratto">Pure Code Tok</th>
+              <th class="num" title="Metrica principale: token totali fatturati (prompt + thinking + output)">★ Total Tok</th>
+              <th title="Indicatore secondario: macro Dens usate e % righe Dens">Super-Ops <span style="font-size:10px;color:var(--muted);font-weight:400;">(% Dens sec.)</span></th>
+              <th class="num">AI Time</th>
+              <th class="num">⚡ Runtime</th>
+              <th>Azioni</th>
+            </tr>
+          </thead>
+          <tbody id="runsBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2: MATRIX & EXPORT -->
+  <section id="tab-matrix" class="tab-pane">
+    <div class="card">
+      <h2>
+        <span>Matrice Comparativa Aggregata (Model × Language)</span>
+        <div style="display:flex;gap:8px;">
+          <a class="btn-sec" href="/api/eval/export/md" download="DENS_EVAL_V2_REPORT.md" style="text-decoration:none;">⬇ Export Markdown</a>
+          <a class="btn-sec" href="/api/eval/export/csv" download="DENS_EVAL_V2_RAW.csv" style="text-decoration:none;">⬇ Export CSV</a>
+        </div>
+      </h2>
+      <div style="overflow:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Modello</th>
+              <th>Linguaggio</th>
+              <th class="num">Runs</th>
+              <th class="num" title="Metrica principale: superamento test nascosti al primo tentativo">★ Pass@1</th>
+              <th class="num">Pass@k</th>
+              <th class="num">Avg Code Tok</th>
+              <th class="num">Avg Total Tok</th>
+              <th class="num" title="Metrica principale: token totali per soluzione corretta">★ Tok / Pass</th>
+              <th class="num" title="Indicatore secondario: uso delle macro Dens">Macro (sec.)</th>
+              <th class="num">Avg AI Time</th>
+              <th class="num">⚡ Avg Runtime</th>
+            </tr>
+          </thead>
+          <tbody id="matrixBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: MODELS & RUNTIMES -->
+  <section id="tab-models" class="tab-pane">
+    <div class="card">
+      <h2>Runtime Locali Rilevati</h2>
+      <div id="rtPills" class="rt-pills"></div>
+    </div>
+    <div class="card">
+      <h2>Modelli Configurati</h2>
+      <table>
+        <thead><tr><th>ID</th><th>Nome</th><th>Tipo</th><th>Base URL</th><th>Model ID</th><th>API Key</th><th>Azioni</th></tr></thead>
+        <tbody id="modelsBody"></tbody>
+      </table>
+      <h2 style="margin-top:18px;">Aggiungi / Modifica Modello</h2>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;">
+        <input type="hidden" id="mId" value="0">
+        <div><label>Nome</label><input id="mName" type="text" placeholder="es. Gemini 3.8 Flash"></div>
+        <div><label>Tipo</label>
+          <select id="mType">
+            <option value="openai_compat">openai_compat</option>
+            <option value="google_gemini">google_gemini</option>
+            <option value="anthropic">anthropic</option>
+            <option value="manual">manual (external agent)</option>
+          </select>
+        </div>
+        <div><label>Base URL</label><input id="mUrl" type="text" placeholder="http://localhost:11434"></div>
+        <div><label>Model ID</label><input id="mModelId" type="text" placeholder="qwen2.5-coder:14b"></div>
+        <div><label>API Key (vuoto per mantenere)</label><input id="mKey" type="password" placeholder="ENV:... o chiave"></div>
+        <div style="display:flex;align-items:flex-end;gap:8px;">
+          <button class="btn" onclick="saveModel()">Salva</button>
+          <button class="btn-sec" onclick="resetModelForm()">Nuovo</button>
+        </div>
+      </div>
+      <div id="modelMsg" style="margin-top:8px;font-size:12px;color:var(--accent);"></div>
+    </div>
+  </section>
+</main>
+
+<div id="inspectModal" class="modal-bg" onclick="if(event.target===this)this.classList.remove('open')">
+  <div class="modal">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <strong id="modalTitle">Dettaglio Run</strong>
+      <button class="btn-sec btn-sm" onclick="document.getElementById('inspectModal').classList.remove('open')">✕ Chiudi</button>
+    </div>
+    <label>Codice Produzione Generato dall'IA</label>
+    <pre id="modalCode" class="code"></pre>
+    <label style="margin-top:10px;">Output Hidden Test Harness (stdout / stderr)</label>
+    <pre id="modalLog" class="code"></pre>
+  </div>
+</div>
+
+<div id="toast"></div>
+<script>
+let TASKS = [], MODELS = [], RUNS = [], QUEUE = [], PREVIEW_TASK = '';
+
+function showTab(name, btn) {
+  document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  document.getElementById('tab-' + name).classList.add('active');
+  if (btn) btn.classList.add('active');
+  if (name === 'matrix') renderMatrix();
+}
+
+async function api(url, opts) {
+  const r = await fetch(url, opts);
+  const txt = await r.text();
+  try { return JSON.parse(txt); } catch { return { error: txt }; }
+}
+
+function setAllTasks(val) {
+  document.querySelectorAll('#taskChecks input[type=checkbox]').forEach(i => i.checked = val);
+}
+
+function renderTaskSpec(code) {
+  if (code) PREVIEW_TASK = code;
+  const target = PREVIEW_TASK || (TASKS[0] ? TASKS[0].code : '');
+  const t = TASKS.find(x => x.code === target);
+  if (!t) return;
+  document.getElementById('taskSpecBox').textContent =
+    `[${t.code}] ${t.title} (${t.category})\n\n${t.commonRules}\n\n--- DENS ---\n${t.contractDens}\n\n--- GO ---\n${t.contractGo}\n\n--- PYTHON ---\n${t.contractPython}\n\n--- JAVA ---\n${t.contractJava}\n\n--- TYPESCRIPT ---\n${t.contractTs}`;
+}
+
+function renderModels() {
+  const prevChecked = new Set([...document.querySelectorAll('#modelChecks input:checked')].map(i => i.value));
+  const firstLoad = document.getElementById('modelChecks').children.length === 0;
+  document.getElementById('modelChecks').innerHTML = MODELS.map(m => {
+    const chk = firstLoad ? (m.enabled ? 'checked' : '') : (prevChecked.has(String(m.id)) ? 'checked' : '');
+    return `<label class="chk-pill"><input type="checkbox" value="${m.id}" ${chk}> ${esc(m.name)}</label>`;
+  }).join('');
+
+  document.getElementById('modelsBody').innerHTML = MODELS.map(m => `
+    <tr>
+      <td>${m.id}</td>
+      <td><strong>${esc(m.name)}</strong></td>
+      <td><code>${esc(m.providerType)}</code></td>
+      <td><code>${esc(m.baseUrl)}</code></td>
+      <td><code>${esc(m.modelId)}</code></td>
+      <td><code>${esc(m.apiKey || '-')}</code></td>
+      <td>
+        <button class="btn-sec btn-sm" onclick='editModel(${JSON.stringify(m)})'>Modifica</button>
+        <button class="btn-sec btn-sm" onclick="testModel(${m.id})">Ping</button>
+        <button class="btn-sec btn-sm btn-err" onclick="deleteModel(${m.id})">✕</button>
+      </td>
+    </tr>`).join('');
+}
+
+function renderQueue() {
+  const el = document.getElementById('queueBar');
+  if (!QUEUE.length) { el.innerHTML = ''; return; }
+  el.innerHTML = QUEUE.map(q => `
+    <div class="q-card">
+      <strong>${esc(q.modelName)}</strong>
+      <span>✅ ${q.passed} · ❌ ${q.failed} · ⏳ ${q.queued + q.running}</span>
+      <button class="btn-sm ${q.active ? 'btn-warn' : 'btn-ok'}" onclick="toggleModel(${q.modelId}, ${!q.active})">
+        ${q.active ? '⏸ Pausa' : '▶ Riprendi'}
+      </button>
+    </div>`).join('');
+}
+
+const RUN_FILTERS = [
+  { id: 'duelFilter',   label: 'Tutti i duelli',    key: r => r.duelId },
+  { id: 'modelFilter',  label: 'Tutti i modelli',   key: r => r.modelName },
+  { id: 'taskFilter',   label: 'Tutti i task',      key: r => r.taskCode },
+  { id: 'langFilter',   label: 'Tutti i linguaggi', key: r => r.targetLang },
+  { id: 'statusFilter', label: 'Tutti gli stati',   key: r => r.status },
+];
+
+function loadRunFilters() {
+  try { return JSON.parse(localStorage.getItem('densRunFilters') || '{}'); } catch (e) { return {}; }
+}
+
+function saveRunFilters(v) {
+  try { localStorage.setItem('densRunFilters', JSON.stringify(v)); } catch (e) { /* storage not available: filters still work for this page */ }
+}
+
+function currentRunFilters() {
+  const v = {};
+  for (const f of RUN_FILTERS) v[f.id] = document.getElementById(f.id).value;
+  v.opsFilter = document.getElementById('opsFilter').value;
+  return v;
+}
+
+function onRunFilter() {
+  saveRunFilters(currentRunFilters());
+  renderRuns();
+}
+
+function resetRunFilters() {
+  for (const f of RUN_FILTERS) document.getElementById(f.id).value = '';
+  document.getElementById('opsFilter').value = '';
+  saveRunFilters({});
+  renderRuns();
+}
+
+function usesMacros(r) {
+  return r.targetLang.startsWith('dens_') && r.superOpsUsed && r.superOpsUsed !== 'none' && r.superOpsUsed !== '-';
+}
+
+function renderRuns() {
+  const saved = loadRunFilters();
+  const cur = {};
+  for (const f of RUN_FILTERS) {
+    const sel = document.getElementById(f.id);
+    const val = sel.value || saved[f.id] || '';
+    const values = [...new Set(RUNS.map(f.key).filter(Boolean))].sort();
+    if (val && !values.includes(val)) values.unshift(val);
+    sel.innerHTML = `<option value="">${f.label}</option>` +
+      values.map(v => `<option value="${esc(v)}" ${v === val ? 'selected' : ''}>${esc(v)}</option>`).join('');
+    cur[f.id] = val;
+  }
+  const opsSel = document.getElementById('opsFilter');
+  if (!opsSel.value && saved.opsFilter) opsSel.value = saved.opsFilter;
+  const ops = opsSel.value;
+
+  const showArch = document.getElementById('showArchived').checked;
+  const visiblePool = showArch ? RUNS : RUNS.filter(r => !r.archived);
+  const filtered = visiblePool.filter(r =>
+    RUN_FILTERS.every(f => !cur[f.id] || f.key(r) === cur[f.id]) &&
+    (!ops || (ops === 'with' ? usesMacros(r) : (r.targetLang.startsWith('dens_') && !usesMacros(r))))
+  );
+  const archCount = RUNS.filter(r => r.archived).length;
+  const archNote = (!showArch && archCount > 0) ? ` (${archCount} archiviati nascosti)` : '';
+  document.getElementById('runCount').textContent =
+    (filtered.length === visiblePool.length ? `${visiblePool.length} run` : `${filtered.length} di ${visiblePool.length} run`) + archNote;
+  document.getElementById('runsBody').innerHTML = filtered.map(r => {
+    const rt = r.passFinal
+      ? (r.runtimeMs > 0 ? `<span class="rt-chip">${r.runtimeMs.toFixed(3)} ms</span>` : `<span class="rt-chip">&lt;0.5 ms</span>`)
+      : '-';
+    const cat = (r.errorCategory && r.errorCategory !== 'NONE')
+      ? (r.errorCategory === 'STRICT_DENS_WARNING'
+          ? ` <span style="color:#fbbf24;font-size:10.5px;font-weight:700;" title="Passato ma contiene costrutti Go (vedi 🔍)">⚠ Go</span>`
+          : (!r.passFinal ? ` <span style="color:var(--muted);font-size:10.5px;">(${esc(r.errorCategory)})</span>` : ''))
+      : '';
+    const ops = r.superOpsUsed || '-';
+    const pct = r.densLinePct || 0;
+    const pctTag = r.targetLang.startsWith('dens_') && pct > 0
+      ? ` <span style="font-size:10px;color:var(--muted);font-weight:500;" title="Indicatore secondario: % righe Dens (metrica principale: Pass@1 + Token)">(${pct}%)</span>`
+      : '';
+    const opsHtml = r.targetLang.startsWith('dens_')
+      ? (ops === 'none' || ops === '-' ? `<span class="st st-Skipped" title="Ha scritto Go travestito da Dens">none</span>${pctTag}` : `<span class="st st-Passed">${esc(ops)}</span>${pctTag}`)
+      : `<span style="color:var(--muted);">-</span>`;
+    const cachedHint = r.cachedTokens > 0 ? `<div style="font-size:10px;color:#4ade80;">cache: ${r.cachedTokens}</div>` : '';
+    return `
+      <tr style="${r.archived?'opacity:0.55;':''}">
+        <td>${r.id}${r.archived?' 📦':''}</td>
+        <td><strong>${esc(r.taskCode)}</strong><div style="font-size:10.5px;color:var(--muted);">${esc(r.duelId)}</div></td>
+        <td>${esc(r.modelName)}</td>
+        <td><code>${esc(r.targetLang)}</code></td>
+        <td><span class="st st-${esc(r.status)}">${esc(r.status)}</span>${cat}</td>
+        <td class="num">${r.attempts}</td>
+        <td class="num"><span class="tok-chip">${r.codeTokensEst || 0}</span></td>
+        <td class="num"><strong>${r.totalTokens || 0}</strong>${cachedHint}</td>
+        <td>${opsHtml}</td>
+        <td class="num">${r.llmLatencyMs ? (r.llmLatencyMs/1000).toFixed(1)+'s' : '-'}</td>
+        <td class="num">${rt}</td>
+        <td>
+          <button class="btn-sec btn-sm" onclick="inspectRun(${r.id})" title="Ispeziona codice e log">🔍</button>
+          ${(!r.archived && (r.status==='Failed'||r.status==='Passed'||r.status==='Skipped')) ? `<button class="btn-sec btn-sm btn-warn" onclick="retryRun(${r.id})" title="Rilancia questo singolo run">🔁</button>` : ''}
+          ${(!r.archived && (r.status==='Failed'||r.status==='Passed'||r.status==='Skipped')) ? `<button class="btn-sec btn-sm btn-ok" onclick="retryRunStrict(${r.id})" title="Rilancia QUESTO STESSO run in modalità SOLO DENS (vieta Go)">🔒</button>` : ''}
+          ${(!r.archived && r.status==='Queued') ? `<button class="btn-sec btn-sm" onclick="skipRun(${r.id})" title="Salta run">⏭</button>` : ''}
+          <button class="btn-sec btn-sm" onclick="toggleArchive(${r.id}, ${!r.archived})" title="${r.archived?'Ripristina da archivio':'Archivia (non verrà mai rielaborato)'}">${r.archived?'📤':'📦'}</button>
+        </td>
+      </tr>`;
+  }).join('');
+}
+
+function renderMatrix() {
+  const showArch = document.getElementById('showArchived') && document.getElementById('showArchived').checked;
+  const g = {};
+  for (const r of RUNS) {
+    if (!showArch && r.archived) continue;
+    const k = r.modelName + '||' + r.targetLang;
+    if (!g[k]) g[k] = [];
+    g[k].push(r);
+  }
+  const keys = Object.keys(g).sort();
+  document.getElementById('matrixBody').innerHTML = keys.map(k => {
+    const [m, l] = k.split('||');
+    const arr = g[k], n = arr.length;
+    const p1 = arr.filter(x => x.passAt1).length / n * 100;
+    const pfCnt = arr.filter(x => x.passFinal).length;
+    const pf = pfCnt / n * 100;
+    const avgCode = arr.reduce((a,x)=>a+(x.codeTokensEst||0),0)/n;
+    const sumTot = arr.reduce((a,x)=>a+(x.totalTokens||0),0);
+    const avgTot = sumTot/n;
+    const tokPerPass = pfCnt > 0 ? Math.round(sumTot / pfCnt) : '-';
+    const macroUsed = l.startsWith('dens_') ? `${Math.round(arr.filter(x => x.superOpsUsed && x.superOpsUsed !== 'none' && x.superOpsUsed !== '-').length / n * 100)}%` : '-';
+    const avgLlm = arr.reduce((a,x)=>a+(x.llmLatencyMs||0),0)/n;
+    const rts = arr.filter(x => x.passFinal && x.runtimeMs > 0).map(x => x.runtimeMs);
+    const avgRt = rts.length ? `<span class="rt-chip">${(rts.reduce((a,b)=>a+b,0)/rts.length).toFixed(3)} ms</span>` : (pfCnt > 0 ? `<span class="rt-chip">&lt;0.5 ms</span>` : '-');
+    return `<tr>
+      <td><strong>${esc(m)}</strong></td>
+      <td><code>${esc(l)}</code></td>
+      <td class="num">${n}</td>
+      <td class="num"><strong>${p1.toFixed(1)}%</strong></td>
+      <td class="num"><strong>${pf.toFixed(1)}%</strong></td>
+      <td class="num"><span class="tok-chip">${avgCode.toFixed(0)}</span></td>
+      <td class="num">${avgTot.toFixed(0)}</td>
+      <td class="num"><strong>${tokPerPass}</strong></td>
+      <td class="num">${macroUsed}</td>
+      <td class="num">${(avgLlm/1000).toFixed(1)}s</td>
+      <td class="num">${avgRt}</td>
+    </tr>`;
+  }).join('');
+}
+
+async function launchDuel() {
+  const taskCodes = [...document.querySelectorAll('#taskChecks input:checked')].map(i => i.value);
+  const modelIds = [...document.querySelectorAll('#modelChecks input:checked')].map(i => Number(i.value));
+  const modes = [...document.querySelectorAll('#langChecks input:checked')].map(i => i.value);
+  const maxRetries = Number(document.getElementById('maxRetries').value) || 3;
+  if (!taskCodes.length) {
+    document.getElementById('duelMsg').textContent = '❌ Seleziona almeno 1 task!';
+    return;
+  }
+  let totalRuns = 0, ids = [], errs = [];
+  for (const taskCode of taskCodes) {
+    const res = await api('/api/eval/duel', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ taskCode, modelIds, modes, maxRetries })
+    });
+    if (res.duelId) { totalRuns += res.totalRuns; ids.push(res.taskCode); }
+    else errs.push(`${taskCode}: ${res.error || JSON.stringify(res)}`);
+  }
+  document.getElementById('duelMsg').textContent = errs.length
+    ? `⚠️ Avviati ${totalRuns} run (${ids.join(', ')}), errori: ${errs.join('; ')}`
+    : `✅ Avviati ${totalRuns} run su ${ids.length} task (${ids.join(', ')})!`;
+  await refreshAll();
+}
+
+async function toggleModel(modelId, active) {
+  await api('/api/queue/toggle', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ modelId, active }) });
+  await refreshAll();
+}
+async function retryRun(runId) {
+  await api('/api/eval/retry_failed', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ runId, maxRetries: Number(document.getElementById('maxRetries').value)||3 }) });
+  await refreshAll();
+}
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.style.display = 'block';
+  clearTimeout(window._toastT);
+  window._toastT = setTimeout(() => { t.style.display = 'none'; }, 4500);
+}
+async function retryRunStrict(runId) {
+  const maxRetries = Number(document.getElementById('maxRetries').value) || 3;
+  const res = await api('/api/eval/retry_failed', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ runId, forceStrict: true, maxRetries })
+  });
+  const msg = res.ok
+    ? `🔒 Run #${runId} rimesso in coda in modalità SOLO DENS (dens_strict)!`
+    : `❌ Errore: ${res.error || JSON.stringify(res)}`;
+  document.getElementById('duelMsg').textContent = msg;
+  showToast(msg);
+  await refreshAll();
+}
+async function retryAllFailed() {
+  const duelId = document.getElementById('duelFilter').value;
+  await api('/api/eval/retry_failed', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ duelId, maxRetries: Number(document.getElementById('maxRetries').value)||3 }) });
+  await refreshAll();
+}
+async function skipRun(runId) {
+  await api('/api/eval/skip', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ runId }) });
+  await refreshAll();
+}
+async function toggleArchive(runId, archived) {
+  await api('/api/eval/archive', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ runId, archived }) });
+  showToast(archived ? `📦 Run #${runId} archiviato` : `📤 Run #${runId} ripristinato`);
+  await refreshAll();
+}
+function inspectRun(id) {
+  const r = RUNS.find(x => x.id === id);
+  if (!r) return;
+  document.getElementById('modalTitle').textContent = `Run #${r.id} · ${r.taskCode} · ${r.modelName} · ${r.targetLang} (${r.status})`;
+  document.getElementById('modalCode').textContent = r.generatedCode || '(nessun codice estratto)';
+  document.getElementById('modalLog').textContent = r.errorLog || '(vuoto)';
+  document.getElementById('inspectModal').classList.add('open');
+}
+
+function editModel(m) {
+  document.getElementById('mId').value = m.id;
+  document.getElementById('mName').value = m.name;
+  document.getElementById('mType').value = m.providerType;
+  document.getElementById('mUrl').value = m.baseUrl;
+  document.getElementById('mModelId').value = m.modelId;
+  document.getElementById('mKey').value = '';
+}
+function resetModelForm() {
+  document.getElementById('mId').value = 0;
+  document.getElementById('mName').value = '';
+  document.getElementById('mUrl').value = '';
+  document.getElementById('mModelId').value = '';
+  document.getElementById('mKey').value = '';
+}
+async function saveModel() {
+  const body = {
+    id: Number(document.getElementById('mId').value) || 0,
+    name: document.getElementById('mName').value,
+    providerType: document.getElementById('mType').value,
+    baseUrl: document.getElementById('mUrl').value,
+    modelId: document.getElementById('mModelId').value,
+    apiKey: document.getElementById('mKey').value,
+    temperature: 0.0, enabled: true
+  };
+  const r = await api('/api/models/save', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+  document.getElementById('modelMsg').textContent = r.id ? `✅ Salvato #${r.id} ${r.name}` : `❌ ${r.error || JSON.stringify(r)}`;
+  resetModelForm();
+  await loadStatic();
+}
+async function testModel(id) {
+  const m = MODELS.find(x => x.id === id);
+  if (!m) return;
+  document.getElementById('modelMsg').textContent = `⏳ Ping ${m.name}...`;
+  const r = await api('/api/models/test', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id:m.id, name:m.name, providerType:m.providerType, baseUrl:m.baseUrl, modelId:m.modelId, apiKey:'' }) });
+  document.getElementById('modelMsg').textContent = r.ok ? `✅ ${m.name} OK (${r.latencyMs} ms): ${r.reply}` : `❌ ${m.name}: ${r.error}`;
+}
+async function deleteModel(id) {
+  if (!confirm('Eliminare modello #' + id + '?')) return;
+  await api('/api/models/delete?id=' + id, { method: 'DELETE' });
+  await loadStatic();
+}
+
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+async function loadStatic() {
+  const [tasks, models, rts] = await Promise.all([api('/api/tasks'), api('/api/models'), api('/api/runtimes')]);
+  TASKS = Array.isArray(tasks) ? tasks : [];
+  MODELS = Array.isArray(models) ? models : [];
+  const prevTasks = new Set([...document.querySelectorAll('#taskChecks input:checked')].map(i => i.value));
+  const firstTasks = document.getElementById('taskChecks').children.length === 0;
+  document.getElementById('taskChecks').innerHTML = TASKS.map((t, idx) => {
+    const chk = firstTasks ? (idx === 0 ? 'checked' : '') : (prevTasks.has(t.code) ? 'checked' : '');
+    return `<label class="chk-pill" onclick="renderTaskSpec('${esc(t.code)}')" title="${esc(t.title)}"><input type="checkbox" value="${esc(t.code)}" ${chk}> <strong>${esc(t.code)}</strong></label>`;
+  }).join('');
+  renderTaskSpec();
+  renderModels();
+  document.getElementById('rtPills').innerHTML = (Array.isArray(rts) ? rts : []).map(r =>
+    `<span class="${r.available?'pill-ok':'pill-err'}">${r.available?'✅':'❌'} ${esc(r.name)}: ${esc(r.version)}</span>`
+  ).join('');
+}
+
+async function refreshAll() {
+  const [runs, q] = await Promise.all([api('/api/runs'), api('/api/queue/state')]);
+  RUNS = Array.isArray(runs) ? runs : [];
+  QUEUE = Array.isArray(q) ? q : [];
+  renderQueue();
+  renderRuns();
+  if (document.getElementById('tab-matrix').classList.contains('active')) renderMatrix();
+}
+
+loadStatic().then(refreshAll);
+setInterval(refreshAll, 2500);
+</script>
+</body>
+</html>

@@ -1,0 +1,176 @@
+M main
+I maps
+
+HTTP G /api/articles listArticles
+HTTP G /api/articles/feed feed [auth=*]
+HTTP G /api/articles/:slug getArticle
+HTTP P /api/articles createArticle [auth=*] [status=201]
+HTTP U /api/articles/:slug updateArticle [auth=*]
+HTTP D /api/articles/:slug deleteArticle [auth=*] [status=204]
+HTTP P /api/articles/:slug/favorite favorite [auth=*]
+HTTP D /api/articles/:slug/favorite unfavorite [auth=*]
+HTTP P /api/articles/:slug/comments addComment [auth=*] [status=201]
+HTTP G /api/articles/:slug/comments listComments
+HTTP D /api/articles/:slug/comments/:id deleteComment [auth=*] [status=204]
+HTTP G /api/tags listTags
+
+F findArticle(slug:s)->?Article{
+xs := articles | ?(.slug == slug)
+FAIL len(xs) == 0 404 "article: not found"
+R xs[0]
+}
+
+F replaceArticle(a:Article){
+articles = slices.DeleteFunc(articles, func(x Article) bool {
+R x.Id == a.Id
+})
+articles += a
+}
+
+F matches(a:Article,tag:s,author:s,favBy:s)->b{
+writer := userById(a.AuthorId) ?? User{}
+authorOk := author == "" || writer.Username == author
+tagOk := tag == "" || slices.Contains(a.TagList, tag)
+favUser := userByName(favBy) ?? User{}
+favOk := favBy == "" || isFavorited(favUser.Id, a.Id)
+R authorOk && tagOk && favOk
+}
+
+F newestFirst(xs:[]Article)->[]Article{
+ys := slices.Clone(xs)
+slices.SortFunc(ys, func(a Article, b Article) int {
+R b.Id - a.Id
+})
+R ys
+}
+
+F page(xs:[]Article,ctx:ReqCtx,viewer:i)->any{
+limit := strconv.Atoi(ctx.Query["limit"]) ?? 20
+offset := strconv.Atoi(ctx.Query["offset"]) ?? 0
+start := min(max(offset, 0), len(xs))
+end := min(start+max(limit, 0), len(xs))
+views := xs[start:end] | @(articleView(., viewer, false)) | collect
+R J.obj("articles", views, "articlesCount", len(xs))
+}
+
+F listArticles(ctx:ReqCtx)->?any{
+viewer := userId(ctx)
+found := newestFirst(articles) | ?(matches(., ctx.Query["tag"], ctx.Query["author"], ctx.Query["favorited"]))
+R page(found, ctx, viewer)
+}
+
+F feed(ctx:ReqCtx)->?any{
+viewer := userId(ctx)
+found := newestFirst(articles) | ?(isFollowing(viewer, .authorId))
+R page(found, ctx, viewer)
+}
+
+F getArticle(ctx:ReqCtx)->?any{
+a := findArticle(ctx.Params["slug"])!
+R J.obj("article", articleView(a, userId(ctx), true))
+}
+
+F createArticle(ctx:ReqCtx)->?any{
+in := J.sub(ctx.Body, "article")
+title := J.str(in, "title")
+description := J.str(in, "description")
+body := J.str(in, "body")
+FAIL strings.TrimSpace(title) == "" 422 "title: can't be blank"
+FAIL strings.TrimSpace(description) == "" 422 "description: can't be blank"
+FAIL strings.TrimSpace(body) == "" 422 "body: can't be blank"
+id := newId()
+base := slugify(title)
+taken := articles | ?(.slug == base) | count
+slug := ? taken == 0 => base | _ => base + "-" + strconv.Itoa(id)
+stamp := now()
+a := Article{Id: id, Slug: slug, Title: title, Description: description, Body: body, TagList: J.strs(in, "tagList"), CreatedAt: stamp, UpdatedAt: stamp, AuthorId: userId(ctx)}
+articles += a
+R J.obj("article", articleView(a, a.AuthorId, true))
+}
+
+F updateArticle(ctx:ReqCtx)->?any{
+in := J.sub(ctx.Body, "article")
+a := findArticle(ctx.Params["slug"])!
+FAIL a.AuthorId != userId(ctx) 403 "article: forbidden"
+FAIL J.present(in, "tagList") && !J.has(in, "tagList") 422 "tagList: can't be blank"
+a.Title = J.str(in, "title", a.Title)
+a.Description = J.str(in, "description", a.Description)
+a.Body = J.str(in, "body", a.Body)
+a.TagList = J.strs(in, "tagList", a.TagList)
+FAIL strings.TrimSpace(a.Title) == "" 422 "title: can't be blank"
+FAIL strings.TrimSpace(a.Description) == "" 422 "description: can't be blank"
+FAIL strings.TrimSpace(a.Body) == "" 422 "body: can't be blank"
+a.UpdatedAt = now()
+replaceArticle(a)
+R J.obj("article", articleView(a, a.AuthorId, true))
+}
+
+F deleteArticle(ctx:ReqCtx)->?any{
+a := findArticle(ctx.Params["slug"])!
+FAIL a.AuthorId != userId(ctx) 403 "article: forbidden"
+articles = slices.DeleteFunc(articles, func(x Article) bool {
+R x.Id == a.Id
+})
+comments = slices.DeleteFunc(comments, func(c Comment) bool {
+R c.ArticleId == a.Id
+})
+favorites = slices.DeleteFunc(favorites, func(f Favorite) bool {
+R f.ArticleId == a.Id
+})
+R nil
+}
+
+F favorite(ctx:ReqCtx)->?any{
+a := findArticle(ctx.Params["slug"])!
+me := userId(ctx)
+favorites = ? !isFavorited(me, a.Id) => append(favorites, Favorite{UserId: me, ArticleId: a.Id})
+R J.obj("article", articleView(a, me, true))
+}
+
+F unfavorite(ctx:ReqCtx)->?any{
+a := findArticle(ctx.Params["slug"])!
+me := userId(ctx)
+favorites = slices.DeleteFunc(favorites, func(f Favorite) bool {
+R f.UserId == me && f.ArticleId == a.Id
+})
+R J.obj("article", articleView(a, me, true))
+}
+
+F addComment(ctx:ReqCtx)->?any{
+a := findArticle(ctx.Params["slug"])!
+body := J.str(J.sub(ctx.Body, "comment"), "body")
+FAIL strings.TrimSpace(body) == "" 422 "body: can't be blank"
+stamp := now()
+c := Comment{Id: newId(), ArticleId: a.Id, Body: body, CreatedAt: stamp, UpdatedAt: stamp, AuthorId: userId(ctx)}
+comments += c
+R J.obj("comment", commentView(c, c.AuthorId))
+}
+
+F listComments(ctx:ReqCtx)->?any{
+a := findArticle(ctx.Params["slug"])!
+viewer := userId(ctx)
+views := comments | ?(.articleId == a.Id) | @(commentView(., viewer)) | collect
+R J.obj("comments", views)
+}
+
+F deleteComment(ctx:ReqCtx)->?any{
+a := findArticle(ctx.Params["slug"])!
+id := strconv.Atoi(ctx.Params["id"]) ?? 0
+xs := comments | ?(.articleId == a.Id && .id == id)
+FAIL len(xs) == 0 404 "comment: not found"
+FAIL xs[0].AuthorId != userId(ctx) 403 "comment: forbidden"
+comments = slices.DeleteFunc(comments, func(c Comment) bool {
+R c.Id == id
+})
+R nil
+}
+
+F listTags(ctx:ReqCtx)->?any{
+seen := map[string]bool{}
+for _, a := range articles {
+for _, t := range a.TagList {
+seen[t] = true
+}
+}
+R J.obj("tags", slices.Sorted(maps.Keys(seen)))
+}

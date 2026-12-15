@@ -1,0 +1,35 @@
+M boxing_log
+APP "Registro Incontri di Boxe" sub="Anagrafica pugili, tabellone FSM, statistiche W-L-D e verbale PDF" theme=dark accent=#ef4444
+FSM MatchResult(InProgramma->VittoriaRosso|VittoriaBlu|Pari|KO_Rosso|KO_Blu)
+T Boxer(name:s[len>1],weight:Mosca|Piuma|Leggeri|Welter|Medi|Massimi,gym:s,st:Attivo|Infortunato|Ritirato)
+T Match(date:d,red:s,blue:s,weight:Mosca|Piuma|Leggeri|Welter|Medi|Massimi,rounds:i[1..15],res:MatchResult,notes:s)
+CRUD /boxers Boxer [R:* W:C,A] view=table
+CRUD /matches Match [R:* W:C,A] view=kanban:res+table
+ROUTE P /box/stats [*] tool="Statistiche Pugile" in(name:s) => {
+if(!I.name)throw"NomePugileObbligatorio"
+let rows=S.db.list("Match"),q=I.name.toLowerCase(),w=0,l=0,d=0,ko=0,tot=0,hist=[]
+for(let m of rows){
+let isR=(m.red||"").toLowerCase()==q,isB=(m.blue||"").toLowerCase()==q
+if((!isR&&!isB)||m.res=="InProgramma")continue
+tot++;hist.push(m.date+": "+m.red+" vs "+m.blue+" -> "+m.res)
+if(m.res=="Pari")d++
+else if((isR&&(m.res=="VittoriaRosso"||m.res=="KO_Rosso"))||(isB&&(m.res=="VittoriaBlu"||m.res=="KO_Blu"))){w++;if(m.res.indexOf("KO")==0)ko++}
+else l++
+}
+return{pugile:I.name,incontri:tot,vittorie:w,sconfitte:l,pari:d,ko:ko,win_rate:tot?(Math.round(w/tot*100)+"%"):"0%",storico:hist}
+}
+ROUTE P /box/pdf [*] tool="Esporta Verbale PDF" in(title:s) => {
+let rows=S.db.list("Match")
+let lines=rows.map(function(m){return "#"+m.id+" ["+m.date+"] "+m.red+" vs "+m.blue+" ("+m.weight+", "+m.rounds+"R) -> "+m.res})
+if(!lines.length)lines=["Nessun incontro registrato."]
+return S.p(I.title||"Registro Ufficiale Incontri Boxe",lines,"registro_boxe.pdf")
+}
+VERIFY{
+G /matches @G -> 403
+P /boxers @C {Rocky Balboa,Massimi,Mighty Mick,Attivo} -> 201
+P /matches @C {2026-12-20,Rocky Balboa,Apollo Creed,Massimi,12,KO_Rosso,Titolo mondiale} -> 201
+P /matches @C {2026-12-25,Rocky Balboa,Clubber Lang,Massimi,10,VittoriaBlu,Difesa titolo} -> 201
+G /matches @V -> 200:Apollo Creed
+P /box/stats @V {"name":"Rocky Balboa"} -> 200:50%
+P /box/pdf @V {"title":"Verbale Boxe"} -> 200:JVBERi0
+}

@@ -1,0 +1,167 @@
+M main
+HTTP G /api/articles listArticles
+HTTP G /api/articles/feed feed [auth=*]
+HTTP G /api/articles/:slug getArticle
+HTTP P /api/articles createArticle [auth=*] [status=201]
+HTTP U /api/articles/:slug updateArticle [auth=*]
+HTTP D /api/articles/:slug deleteArticle [auth=*] [status=204]
+HTTP P /api/articles/:slug/favorite favorite [auth=*]
+HTTP D /api/articles/:slug/favorite unfavorite [auth=*]
+HTTP G /api/articles/:slug/comments listComments
+HTTP P /api/articles/:slug/comments addComment [auth=*] [status=201]
+HTTP D /api/articles/:slug/comments/:id deleteComment [auth=*] [status=204]
+HTTP G /api/tags listTags
+
+F findArticle(slug:s)->?*Article{
+xs := articles | ?(.slug == slug)
+FAIL len(xs) == 0 404 "article: not found"
+R xs[0]
+}
+
+F page(ctx:ReqCtx,xs:[]*Article)->any{
+limit := strconv.Atoi(ctx.Query["limit"]) ?? 20
+offset := strconv.Atoi(ctx.Query["offset"]) ?? 0
+v := viewer(ctx)
+lo := min(max(offset, 0), len(xs))
+hi := min(lo + max(limit, 0), len(xs))
+views := xs[lo:hi] | @(articleView(., v, false))
+R J.obj("articles", views, "articlesCount", len(xs))
+}
+
+F keep(a:*Article,tag:s,author:s,fav:s)->b{
+au := userById(a.AuthorId)
+fu := users | ?(.username == fav)
+R (tag == "" || slices.Contains(a.Tags, tag)) && (author == "" || au.Username == author) && (fav == "" || (len(fu) > 0 && slices.Contains(a.Favs, fu[0].Id)))
+}
+
+F listArticles(ctx:ReqCtx)->?any{
+xs := articles | ?(keep(., ctx.Query["tag"], ctx.Query["author"], ctx.Query["favorited"]))
+slices.Reverse(xs)
+R page(ctx, xs)
+}
+
+F feed(ctx:ReqCtx)->?any{
+me := viewer(ctx)
+xs := articles | ?(isFollowing(me, .authorId))
+slices.Reverse(xs)
+R page(ctx, xs)
+}
+
+F getArticle(ctx:ReqCtx)->?any{
+a := findArticle(ctx.Params["slug"])!
+R J.obj("article", articleView(a, viewer(ctx), true))
+}
+
+F createArticle(ctx:ReqCtx)->?any{
+in := J.sub(ctx.Body, "article")
+title := J.str(in, "title")
+desc := J.str(in, "description")
+body := J.str(in, "body")
+FAIL strings.TrimSpace(title) == "" 422 "title: can't be blank"
+FAIL strings.TrimSpace(desc) == "" 422 "description: can't be blank"
+FAIL strings.TrimSpace(body) == "" 422 "body: can't be blank"
+ts := now()
+a := &Article{Id: nextArticle, Slug: slugify(title, nextArticle), Title: title, Description: desc, Body: body, Tags: J.strs(in, "tagList"), AuthorId: viewer(ctx), CreatedAt: ts, UpdatedAt: ts}
+nextArticle++
+articles += a
+R J.obj("article", articleView(a, a.AuthorId, true))
+}
+
+F updateArticle(ctx:ReqCtx)->?any{
+a := findArticle(ctx.Params["slug"])!
+me := viewer(ctx)
+FAIL a.AuthorId != me 403 "article: forbidden"
+in := J.sub(ctx.Body, "article")
+FAIL J.present(in, "tagList") && !J.has(in, "tagList") 422 "tagList: can't be null"
+title := J.str(in, "title", a.Title)
+desc := J.str(in, "description", a.Description)
+body := J.str(in, "body", a.Body)
+FAIL strings.TrimSpace(title) == "" 422 "title: can't be blank"
+FAIL strings.TrimSpace(desc) == "" 422 "description: can't be blank"
+FAIL strings.TrimSpace(body) == "" 422 "body: can't be blank"
+a.Title = title
+a.Description = desc
+a.Body = body
+a.Tags = ? J.present(in, "tagList") => J.strs(in, "tagList") | _ => a.Tags
+a.UpdatedAt = now()
+R J.obj("article", articleView(a, me, true))
+}
+
+F deleteArticle(ctx:ReqCtx)->?any{
+a := findArticle(ctx.Params["slug"])!
+FAIL a.AuthorId != viewer(ctx) 403 "article: forbidden"
+articles = slices.DeleteFunc(articles, func(x *Article) bool {
+R x.Id == a.Id
+})
+comments = slices.DeleteFunc(comments, func(c *Comment) bool {
+R c.Slug == a.Slug
+})
+R nil
+}
+
+F favorite(ctx:ReqCtx)->?any{
+a := findArticle(ctx.Params["slug"])!
+me := viewer(ctx)
+a.Favs = ? !slices.Contains(a.Favs, me) => append(a.Favs, me) | _ => a.Favs
+R J.obj("article", articleView(a, me, true))
+}
+
+F unfavorite(ctx:ReqCtx)->?any{
+a := findArticle(ctx.Params["slug"])!
+me := viewer(ctx)
+a.Favs = slices.DeleteFunc(a.Favs, func(x int) bool {
+R x == me
+})
+R J.obj("article", articleView(a, me, true))
+}
+
+F listComments(ctx:ReqCtx)->?any{
+a := findArticle(ctx.Params["slug"])!
+v := viewer(ctx)
+xs := comments | ?(.slug == a.Slug) | @(commentView(., v))
+R J.obj("comments", xs)
+}
+
+F addComment(ctx:ReqCtx)->?any{
+a := findArticle(ctx.Params["slug"])!
+body := J.str(J.sub(ctx.Body, "comment"), "body")
+FAIL strings.TrimSpace(body) == "" 422 "body: can't be blank"
+ts := now()
+c := &Comment{Id: nextComment, Slug: a.Slug, Body: body, AuthorId: viewer(ctx), CreatedAt: ts, UpdatedAt: ts}
+nextComment++
+comments += c
+R J.obj("comment", commentView(c, c.AuthorId))
+}
+
+F deleteComment(ctx:ReqCtx)->?any{
+a := findArticle(ctx.Params["slug"])!
+id := strconv.Atoi(ctx.Params["id"]) ?? 0
+xs := comments | ?(.slug == a.Slug && .id == id)
+FAIL len(xs) == 0 404 "comment: not found"
+FAIL xs[0].AuthorId != viewer(ctx) 403 "comment: forbidden"
+comments = slices.DeleteFunc(comments, func(c *Comment) bool {
+R c.Id == id
+})
+R nil
+}
+
+F listTags(ctx:ReqCtx)->?any{
+seen := map[string]bool{}
+tags := []string{}
+for _, a := range articles {
+for _, t := range a.Tags {
+if !seen[t] {
+seen[t] = true
+tags = append(tags, t)
+}
+}
+}
+R J.obj("tags", tags)
+}
+
+F main(){
+port := os.Getenv("PORT") ?? "8105"
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+log.Fatal(http.ListenAndServe(":"+port, mux))
+}

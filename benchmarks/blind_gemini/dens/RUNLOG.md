@@ -1,0 +1,3 @@
+# RealWorld API (Dens) — Suite Run Log
+
+- Attempt 1: 157/157 passed across all 13 Bruno folders (auth 20/20, profiles 7/7, articles 17/17, favorites 9/9, comments 13/13, tags 4/4, feed 12/12, pagination 7/7, errors-auth 23/23, errors-articles 20/20, errors-authorization 9/9, errors-comments 10/10, errors-profiles 6/6). Note: `runbru.ps1` threw a PowerShell array `.Trim()` error on Bruno's table output, so the same 13 Bruno folders were also executed directly via `npx.cmd --yes @usebruno/cli` against `http://localhost:8110`, confirming 157/157 passed on the first implementation with 0 code fixes needed.

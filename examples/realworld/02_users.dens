@@ -1,0 +1,89 @@
+M main
+
+HTTP * [lock]
+HTTP P /api/users register [status=201]
+HTTP P /api/users/login login
+HTTP G /api/user currentUser [auth=*]
+HTTP U /api/user updateUser [auth=*]
+HTTP G /api/profiles/:username getProfile
+HTTP P /api/profiles/:username/follow follow [auth=*]
+HTTP D /api/profiles/:username/follow unfollow [auth=*]
+
+F userView(u:*User)->any{
+R J.obj("user", J.obj("email", u.Email, "token", AUTH.sign(u.Id, "user", "", ""), "username", u.Username, "bio", nullable(u.Bio), "image", nullable(u.Image)))
+}
+
+// shared rules for register / login / update: present fields must be valid
+F checkUser(name:s,email:s,pw:s,hasName:b,hasEmail:b,hasPw:b)->?{
+FAIL hasName && name == "" 422 "username: can't be blank"
+FAIL hasEmail && email == "" 422 "email: can't be blank"
+FAIL hasPw && pw == "" 422 "password: can't be blank"
+FAIL hasEmail && !reEmail.MatchString(email) 422 "email: is invalid"
+FAIL hasPw && len(pw) < 8 422 "password: is too short (minimum is 8 characters)"
+R nil
+}
+
+F register(ctx:ReqCtx)->?any{
+name, email, pw := J.str(ctx.Body, "user.username"), J.str(ctx.Body, "user.email"), J.str(ctx.Body, "user.password")
+checkUser(name, email, pw, true, true, true)!
+FAIL userByName[name] != "" 409 "username: has already been taken"
+FAIL userByEmail[email] != "" 409 "email: has already been taken"
+u := &User{Id: strconv.Itoa(newId()), Username: name, Email: email, Hash: hashPw(pw)}
+users[u.Id], userByName[name], userByEmail[email] = u, u.Id, u.Id
+R userView(u)
+}
+
+F login(ctx:ReqCtx)->?any{
+email, pw := J.str(ctx.Body, "user.email"), J.str(ctx.Body, "user.password")
+FAIL email == "" 422 "email: can't be blank"
+FAIL pw == "" 422 "password: can't be blank"
+FAIL !reEmail.MatchString(email) 422 "email: is invalid"
+u := users[userByEmail[email]]
+FAIL u == nil || u.Hash != hashPw(pw) 401 "credentials: invalid"
+R userView(u)
+}
+
+F currentUser(ctx:ReqCtx)->any{
+R userView(users[ctx.UserId])
+}
+
+F updateUser(ctx:ReqCtx)->?any{
+u, b := users[ctx.UserId], ctx.Body
+name, email, pw := J.str(b, "user.username"), J.str(b, "user.email"), J.str(b, "user.password")
+hasName, hasEmail, hasPw := J.present(b, "user.username"), J.present(b, "user.email"), J.present(b, "user.password")
+checkUser(name, email, pw, hasName, hasEmail, hasPw)!
+FAIL hasName && userByName[name] != "" && userByName[name] != u.Id 409 "username: has already been taken"
+FAIL hasEmail && userByEmail[email] != "" && userByEmail[email] != u.Id 409 "email: has already been taken"
+delete(userByName, u.Username)
+delete(userByEmail, u.Email)
+u.Username = ? hasName => name
+u.Email = ? hasEmail => email
+u.Hash = ? hasPw => hashPw(pw)
+u.Bio = ? J.present(b, "user.bio") => J.str(b, "user.bio")
+u.Image = ? J.present(b, "user.image") => J.str(b, "user.image")
+userByName[u.Username], userByEmail[u.Email] = u.Id, u.Id
+R userView(u)
+}
+
+F profileOf(name:s)->?*User{
+u := users[userByName[name]]
+FAIL u == nil 404 "profile: not found"
+R u
+}
+
+F getProfile(ctx:ReqCtx)->?any{
+u := profileOf(ctx.Params["username"])!
+R J.obj("profile", profileView(u, ctx.UserId))
+}
+
+F follow(ctx:ReqCtx)->?any{
+u := profileOf(ctx.Params["username"])!
+follows[ctx.UserId+">"+u.Id] = true
+R J.obj("profile", profileView(u, ctx.UserId))
+}
+
+F unfollow(ctx:ReqCtx)->?any{
+u := profileOf(ctx.Params["username"])!
+delete(follows, ctx.UserId+">"+u.Id)
+R J.obj("profile", profileView(u, ctx.UserId))
+}

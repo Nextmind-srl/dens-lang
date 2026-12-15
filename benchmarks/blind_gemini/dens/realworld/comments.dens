@@ -1,0 +1,47 @@
+M main
+
+HTTP P /api/articles/:slug/comments addComment [auth=*] [status=201]
+HTTP G /api/articles/:slug/comments listComments
+HTTP D /api/articles/:slug/comments/:id deleteComment [auth=*] [status=204]
+
+F commentView(c:Comment,viewer:i)->any{
+author := findUserById(c.AuthorId) ?? User{}
+R J.obj("id", c.Id, "createdAt", c.CreatedAt, "updatedAt", c.UpdatedAt, "body", c.Body, "author", profileView(author, viewer))
+}
+
+F addComment(ctx:ReqCtx)->?any{
+me := currentUser(ctx)!
+a := findArticleBySlug(ctx.Params["slug"])!
+in := J.sub(ctx.Body, "comment")
+body := J.str(in, "body")
+FAIL strings.TrimSpace(body) == "" 422 "body: can't be blank"
+ts := nowTs()
+c := Comment{Id: nextCommentId, ArticleId: a.Id, AuthorId: me.Id, Body: body, CreatedAt: ts, UpdatedAt: ts}
+nextCommentId++
+comments += c
+R J.obj("comment", commentView(c, me.Id))
+}
+
+F listComments(ctx:ReqCtx)->?any{
+viewer := viewerId(ctx)
+a := findArticleBySlug(ctx.Params["slug"])!
+xs := comments | ?(.articleId == a.Id)
+out := []any{}
+for _, c := range xs {
+	out += commentView(c, viewer)
+}
+R J.obj("comments", out)
+}
+
+F deleteComment(ctx:ReqCtx)->?any{
+me := currentUser(ctx)!
+a := findArticleBySlug(ctx.Params["slug"])!
+cid := strconv.Atoi(ctx.Params["id"]) ?? -1
+xs := comments | ?(.id == cid && .articleId == a.Id)
+FAIL len(xs) == 0 404 "comment: not found"
+FAIL xs[0].AuthorId != me.Id 403 "comment: forbidden"
+comments = slices.DeleteFunc(comments, func(c Comment) bool {
+	R c.Id == cid && c.ArticleId == a.Id
+})
+R nil
+}

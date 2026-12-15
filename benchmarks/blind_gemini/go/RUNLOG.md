@@ -1,0 +1,2 @@
+- Attempt 1 (runbru.ps1): 0/0 reported (script parser error in PowerShell 5.1: `[System.Object[]]` has no `Trim` method; server itself did not error)
+- Attempt 1b (direct `npx.cmd @usebruno/cli run` across all 13 folders, no code changes): 157/157 passed (all 13 folders exit=0)

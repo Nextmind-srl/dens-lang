@@ -1,0 +1,14 @@
+{
+  "code": "H01_DISCOUNT_GUARD",
+  "title": "Tiered E-Commerce Discount Guard",
+  "category": "Business Logic / Guards",
+  "description": "Implement a tiered discount calculator with VIP multiplier and strict input validation.",
+  "common_rules": "Compute final discounted price given amount (float64/double/float/number), tier (string: 'GOLD', 'SILVER', 'BRONZE', or anything else), and isVip (bool).\nRules (applied in exact order):\n1. If amount < 0: return error (Dens: return 0, errors.New(\"negative amount\"); Go: return 0, errors.New(...); Python: raise ValueError(...); Java: throw new IllegalArgumentException(...); TS: throw new Error(...)).\n2. Base discount rate by tier: GOLD=0.20, SILVER=0.10, BRONZE=0.05, any other tier=0.0.\n3. Volume bonus: if amount >= 1000.0 add +0.05 to rate; else if amount >= 500.0 add +0.02 to rate.\n4. VIP bonus: if isVip is true, add +0.05 to rate.\n5. Cap total discount rate at 0.35 (max 35% off).\n6. Final price = amount * (1.0 - rate), rounded to 2 decimal places (math.Round(x*100)/100).\nReturn ONLY production code. Do NOT write main() or any tests — an external hidden test suite will verify your code.",
+  "contracts": {
+    "dens": "Module MUST be `M eval`.\nDefine function: `F calcDiscount(amount:f,tier:s,isVip:b)->?f`\nReturn error on negative amount via `return 0, errors.New(\"negative amount\")`.",
+    "go": "Package MUST be `package eval`.\nExport function: `func CalcDiscount(amount float64, tier string, isVip bool) (float64, error)`",
+    "python": "Define top-level function: `def calc_discount(amount: float, tier: str, is_vip: bool) -> float:`\nRaise `ValueError` on negative amount.",
+    "java": "Define public class `Solution` (no package declaration) with static method:\n`public static double calcDiscount(double amount, String tier, boolean isVip)`\nThrow `IllegalArgumentException` on negative amount.",
+    "typescript": "Export function: `export function calcDiscount(amount: number, tier: string, isVip: boolean): number`\nThrow `Error` on negative amount."
+  }
+}

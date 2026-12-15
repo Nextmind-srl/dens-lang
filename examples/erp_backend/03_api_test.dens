@@ -1,0 +1,90 @@
+M erp
+
+HTTP P /api/customers createCustomer [auth=Admin,Accountant] [audit=CUSTOMER_CREATE]
+HTTP P /api/invoices createInvoice [auth=Admin,Accountant] [audit=INVOICE_CREATE]
+HTTP G /api/invoices listInvoices [auth=*]
+HTTP G /api/invoices/:id getInvoice [auth=*]
+HTTP P /api/invoices/:id/issue issueInvoice [auth=Admin,Accountant] [audit=INVOICE_ISSUE]
+
+CRON "every 30ms" sweepOverdue
+
+TEST erpEnterpriseE2E{
+	MONEY.fromFloat(100.50)==10050
+	MONEY.pct(10050, 22)==2211
+	MONEY.format(12261)=="122.61"
+
+	tmpDB := filepath.Join(t.TempDir(), "erp_test.db")
+	if _, err := initErpDB(tmpDB); err != nil { t.Fatalf("init db: %v", err) }
+	defer erpDB.Close()
+
+	AUTH.setSecret("erp-prod-secret-key")
+	tokAccT1 := AUTH.sign("u-marco", "Accountant", "TENANT_A", "")
+	tokViewT1 := AUTH.sign("u-guest", "Viewer", "TENANT_A", "")
+	tokAccT2 := AUTH.sign("u-other", "Accountant", "TENANT_B", "")
+
+	mux := http.NewServeMux()
+	RegisterRoutes(mux)
+
+	// 1. Auth 401 (no token) & RBAC 403 (Viewer cannot create customer)
+	w401 := httptest.NewRecorder()
+	mux.ServeHTTP(w401, httptest.NewRequest("POST", "/api/customers", strings.NewReader(`{"tenantId":"TENANT_A","name":"Acme SpA","vatCode":"IT12345678901","email":"billing@acme.it"}`)))
+	if w401.Code != 401 { t.Fatalf("expected 401, got %d", w401.Code) }
+
+	req403 := httptest.NewRequest("POST", "/api/customers", strings.NewReader(`{"tenantId":"TENANT_A","name":"Acme SpA","vatCode":"IT12345678901","email":"billing@acme.it"}`))
+	req403.Header.Set("Authorization", "Bearer "+tokViewT1)
+	w403 := httptest.NewRecorder()
+	mux.ServeHTTP(w403, req403)
+	if w403.Code != 403 { t.Fatalf("expected 403, got %d", w403.Code) }
+
+	// 2. Create Customer as Accountant (TENANT_A)
+	reqC := httptest.NewRequest("POST", "/api/customers", strings.NewReader(`{"tenantId":"TENANT_A","name":"Acme SpA","vatCode":"IT12345678901","email":"billing@acme.it"}`))
+	reqC.Header.Set("Authorization", "Bearer "+tokAccT1)
+	wC := httptest.NewRecorder()
+	mux.ServeHTTP(wC, reqC)
+	if wC.Code != 200 { t.Fatalf("create customer failed: %d %s", wC.Code, wC.Body.String()) }
+
+	// 3. ACID TX Rollback test: 2nd line has unitPrice=0 -> must rollback header Invoice!
+	reqBad := httptest.NewRequest("POST", "/api/invoices", strings.NewReader(`{"customerId":1,"number":"FT-BAD","vatPct":22,"lines":[{"sku":"A1","qty":1,"unitPrice":5000},{"sku":"A2","qty":1,"unitPrice":0}]}`))
+	reqBad.Header.Set("Authorization", "Bearer "+tokAccT1)
+	wBad := httptest.NewRecorder()
+	mux.ServeHTTP(wBad, reqBad)
+	if wBad.Code != 400 { t.Fatalf("expected 400 on bad line, got %d", wBad.Code) }
+	cntAfterRollback, _ := CountInvoice("")
+	if cntAfterRollback != 0 { t.Fatalf("TX rollback failed! invoices in DB = %d", cntAfterRollback) }
+
+	// 4. Create valid Invoice atomically (100.50 EUR + 22% VAT = 122.61 EUR)
+	reqOk := httptest.NewRequest("POST", "/api/invoices", strings.NewReader(`{"customerId":1,"number":"FT-2026-001","vatPct":22,"lines":[{"sku":"CONS-01","qty":1,"unitPrice":10050}]}`))
+	reqOk.Header.Set("Authorization", "Bearer "+tokAccT1)
+	wOk := httptest.NewRecorder()
+	mux.ServeHTTP(wOk, reqOk)
+	if wOk.Code != 200 || !strings.Contains(wOk.Body.String(), `"totalFormatted":"122.61"`) { t.Fatalf("create invoice failed: %d %s", wOk.Code, wOk.Body.String()) }
+
+	// 5. Path param :id + Multi-tenant isolation (TENANT_B gets 403, TENANT_A gets 200)
+	reqIso := httptest.NewRequest("GET", "/api/invoices/1", nil)
+	reqIso.Header.Set("Authorization", "Bearer "+tokAccT2)
+	wIso := httptest.NewRecorder()
+	mux.ServeHTTP(wIso, reqIso)
+	if wIso.Code != 403 { t.Fatalf("expected 403 cross-tenant, got %d", wIso.Code) }
+
+	reqGet := httptest.NewRequest("GET", "/api/invoices/1", nil)
+	reqGet.Header.Set("Authorization", "Bearer "+tokViewT1)
+	wGet := httptest.NewRecorder()
+	mux.ServeHTTP(wGet, reqGet)
+	if wGet.Code != 200 || !strings.Contains(wGet.Body.String(), "FT-2026-001") { t.Fatalf("get invoice failed: %d %s", wGet.Code, wGet.Body.String()) }
+
+	// 6. Paginated GET /api/invoices + Audit ISO rows persisted
+	reqList := httptest.NewRequest("GET", "/api/invoices", nil)
+	reqList.Header.Set("Authorization", "Bearer "+tokViewT1)
+	wList := httptest.NewRecorder()
+	mux.ServeHTTP(wList, reqList)
+	if wList.Code != 200 || !strings.Contains(wList.Body.String(), `"total":1`) { t.Fatalf("list invoices failed: %d %s", wList.Code, wList.Body.String()) }
+	audCnt, _ := CountAuditEntry("")
+	if audCnt < 4 { t.Fatalf("expected >=4 ISO audit entries, got %d", audCnt) }
+
+	// 7. CRON scheduler test
+	cctx, cancel := context.WithCancel(context.Background())
+	StartCrons(cctx)
+	time.Sleep(110 * time.Millisecond)
+	cancel()
+	if cronTicks.Load() < 2 { t.Fatalf("expected >=2 cron ticks, got %d", cronTicks.Load()) }
+}

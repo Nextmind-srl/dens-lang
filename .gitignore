@@ -1,0 +1,68 @@
+# ==============================================================================
+# DENS (.dens) — .gitignore
+# ==============================================================================
+
+# 1. Secrets & local configuration (NEVER commit API keys!)
+ai_config.json
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+mcp/mcp_config.local.json
+
+# 2. Local SQLite databases & runtime logs
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.log
+*.jsonl
+uploads/
+
+# 3. Compiled binaries & transpiler build artifacts
+bin/
+.dens_build/
+*.exe
+*.out
+*.test
+*.gguf
+training/outputs/
+training/checkpoints/
+training/lora_adapter/
+/dens
+/dens-*
+examples/*_generated.go.txt
+tests/*_generated.go.txt
+apps/*_generated.go.txt
+
+# 4. Multi-language benchmark generated artifacts (Java .class, Python cache, Go harness)
+*.class
+*.jar
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+benchmarks/multi_lang_fintech/dens/pkg/
+benchmarks/multi_lang_fintech/dens/go.mod
+
+# 5. Local backups, OS & IDE/Office temp files
+_backup_*/
+~$*.docx
+~$*.xlsx
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# 6. Internal notes and local backups (never publish)
+PRIMA_DI_PUBBLICARE_SU_GITHUB.md
+*.db.bak*
+.realworld_spec/
+node_modules/

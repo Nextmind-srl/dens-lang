@@ -1,0 +1,41 @@
+M eval
+I fmt,math,time
+
+F approxEq(a:f,b:f)->b{
+  R math.Abs(a - b) < 0.001
+}
+
+TEST hiddenDiscountGuard{
+  v0, e0 := calcDiscount(0.0, "GOLD", false)
+  if e0 != nil || !approxEq(v0, 0.0) { t.Fatalf("zero amount: got %v err=%v", v0, e0) }
+
+  v1, e1 := calcDiscount(100.0, "GOLD", false)
+  if e1 != nil || !approxEq(v1, 80.0) { t.Fatalf("gold 100: got %v err=%v", v1, e1) }
+
+  v2, e2 := calcDiscount(100.0, "SILVER", true)
+  if e2 != nil || !approxEq(v2, 85.0) { t.Fatalf("silver vip 100: got %v err=%v", v2, e2) }
+
+  v3, e3 := calcDiscount(600.0, "BRONZE", false)
+  if e3 != nil || !approxEq(v3, 558.0) { t.Fatalf("bronze 600: got %v err=%v", v3, e3) }
+
+  v4, e4 := calcDiscount(1200.0, "GOLD", true)
+  if e4 != nil || !approxEq(v4, 840.0) { t.Fatalf("gold vip 1200: got %v err=%v", v4, e4) }
+
+  v5, e5 := calcDiscount(1000.0, "NONE", false)
+  if e5 != nil || !approxEq(v5, 950.0) { t.Fatalf("none 1000: got %v err=%v", v5, e5) }
+
+  v6, e6 := calcDiscount(123.45, "SILVER", false)
+  if e6 != nil || !approxEq(v6, 111.11) { t.Fatalf("rounding: got %v err=%v", v6, e6) }
+
+  if _, en := calcDiscount(-5.0, "GOLD", false); en == nil { t.Fatalf("negative amount must error") }
+
+  t0 := time.Now()
+  acc := 0.0
+  for i := 0; i < 50000; i++ {
+    x, _ := calcDiscount(1200.0, "GOLD", true)
+    acc += x
+  }
+  ms := float64(time.Since(t0).Microseconds()) / 1000.0
+  if acc <= 0.0 { t.Fatalf("bench sanity") }
+  fmt.Printf("RUNTIME_MS=%.3f\n", ms)
+}

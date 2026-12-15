@@ -1,0 +1,115 @@
+M main
+
+HTTP * [lock]
+HTTP P /api/users register [status=201]
+HTTP P /api/users/login login
+HTTP G /api/user currentUser [auth=*]
+HTTP U /api/user updateUser [auth=*]
+HTTP G /api/profiles/:username getProfile
+HTTP P /api/profiles/:username/follow follow [auth=*]
+HTTP D /api/profiles/:username/follow unfollow [auth=*]
+
+F init(){
+secret = ? os.Getenv("JWT_SECRET") != "" => os.Getenv("JWT_SECRET")
+AUTH.setSecret(secret)
+HTTPErrorBody = errBody
+}
+
+F errBody(status:i,msg:s)->any{
+field, text, found := strings.Cut(msg, ": ")
+field = ? !found && msg == "missing token" => "token" | !found => "token" | _ => field
+text = ? !found && msg == "missing token" => "is missing" | !found => "is invalid" | _ => text
+R J.obj("errors", map[string][]string{field: {text}})
+}
+
+F userView(u:User)->any{
+token := AUTH.sign(strconv.Itoa(u.Id), "user", "", secret)
+R J.obj("user", J.obj("username", u.Username, "email", u.Email, "bio", nz(u.Bio), "image", nz(u.Image), "token", token))
+}
+
+F register(ctx:ReqCtx)->?any{
+in := J.sub(ctx.Body, "user")
+username := J.str(in, "username")
+email := J.str(in, "email")
+password := J.str(in, "password")
+FAIL strings.TrimSpace(username) == "" 422 "username: can't be blank"
+FAIL strings.TrimSpace(email) == "" 422 "email: can't be blank"
+FAIL password == "" 422 "password: can't be blank"
+FAIL !validEmail(email) 422 "email: is invalid"
+FAIL len(password) < 8 422 "password: is too short (minimum is 8 characters)"
+dup := users | ?(.username == username) | count
+FAIL dup > 0 409 "username: has already been taken"
+dup = users | ?(.email == email) | count
+FAIL dup > 0 409 "email: has already been taken"
+u := User{Id: newId(), Username: username, Email: email, Password: hashPw(password)}
+users += u
+R userView(u)
+}
+
+F login(ctx:ReqCtx)->?any{
+in := J.sub(ctx.Body, "user")
+email := J.str(in, "email")
+password := J.str(in, "password")
+FAIL email == "" 422 "email: can't be blank"
+FAIL password == "" 422 "password: can't be blank"
+FAIL !validEmail(email) 422 "email: is invalid"
+xs := users | ?(.email == email && .password == hashPw(password))
+FAIL len(xs) == 0 401 "credentials: invalid"
+R userView(xs[0])
+}
+
+F currentUser(ctx:ReqCtx)->?any{
+u := userById(userId(ctx))!
+R userView(u)
+}
+
+F updateUser(ctx:ReqCtx)->?any{
+in := J.sub(ctx.Body, "user")
+u := userById(userId(ctx))!
+FAIL J.present(in, "username") && !J.has(in, "username") 422 "username: can't be blank"
+FAIL J.present(in, "email") && !J.has(in, "email") 422 "email: can't be blank"
+FAIL J.present(in, "password") && !J.has(in, "password") 422 "password: can't be blank"
+username := J.str(in, "username", u.Username)
+email := J.str(in, "email", u.Email)
+password := J.str(in, "password", "")
+FAIL strings.TrimSpace(username) == "" 422 "username: can't be blank"
+FAIL strings.TrimSpace(email) == "" 422 "email: can't be blank"
+FAIL !validEmail(email) 422 "email: is invalid"
+FAIL J.present(in, "password") && password == "" 422 "password: can't be blank"
+FAIL J.present(in, "password") && len(password) < 8 422 "password: is too short (minimum is 8 characters)"
+dup := users | ?(.username == username && .id != u.Id) | count
+FAIL dup > 0 409 "username: has already been taken"
+dup = users | ?(.email == email && .id != u.Id) | count
+FAIL dup > 0 409 "email: has already been taken"
+u.Username = username
+u.Email = email
+u.Bio = J.str(in, "bio", u.Bio)
+u.Image = J.str(in, "image", u.Image)
+u.Password = ? password != "" => hashPw(password) | _ => u.Password
+users = slices.DeleteFunc(users, func(x User) bool {
+R x.Id == u.Id
+})
+users += u
+R userView(u)
+}
+
+F getProfile(ctx:ReqCtx)->?any{
+u := userByName(ctx.Params["username"])!
+R J.obj("profile", profileView(u, userId(ctx)))
+}
+
+F follow(ctx:ReqCtx)->?any{
+u := userByName(ctx.Params["username"])!
+me := userId(ctx)
+follows = ? !isFollowing(me, u.Id) => append(follows, Follow{Follower: me, Followee: u.Id})
+R J.obj("profile", profileView(u, me))
+}
+
+F unfollow(ctx:ReqCtx)->?any{
+u := userByName(ctx.Params["username"])!
+me := userId(ctx)
+follows = slices.DeleteFunc(follows, func(f Follow) bool {
+R f.Follower == me && f.Followee == u.Id
+})
+R J.obj("profile", profileView(u, me))
+}

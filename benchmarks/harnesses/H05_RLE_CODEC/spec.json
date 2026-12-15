@@ -1,0 +1,14 @@
+{
+  "code": "H05_RLE_CODEC",
+  "title": "Strict Run-Length Codec (Encode & Decode)",
+  "category": "String Algorithms / Error Handling",
+  "description": "Implement reversible Run-Length Encoding and Decoding for ASCII letter strings with strict validation.",
+  "common_rules": "Implement two functions: `rleEncode(input)` and `rleDecode(input)`.\nRules for `rleEncode(input)`:\n- Empty string returns empty string \"\".\n- Input must contain ONLY ASCII letters (A-Z, a-z). If any digit or non-letter character is present, return error/throw.\n- Encode each consecutive run of the same character as `<count><char>`, e.g. 'AAABBC' -> '3A2B1C', 'x' -> '1x'.\nRules for `rleDecode(input)`:\n- Empty string returns empty string \"\".\n- Input must be a valid sequence of `<positive_integer><single_ascii_letter>` pairs (e.g. '12A1B').\n- Reject malformed strings (leading letter without count, trailing digits without letter, count == 0, non-letter symbol) with error/throw.\nReturn ONLY production code. Do NOT write main() or any tests.",
+  "contracts": {
+    "dens": "Module MUST be `M eval`.\nDefine functions:\n- `F rleEncode(input:s)->?s`\n- `F rleDecode(input:s)->?s`",
+    "go": "Package MUST be `package eval`.\nExport functions:\n- `func RleEncode(input string) (string, error)`\n- `func RleDecode(input string) (string, error)`",
+    "python": "Define top-level functions:\n- `def rle_encode(text: str) -> str:` (raise `ValueError` on invalid)\n- `def rle_decode(text: str) -> str:` (raise `ValueError` on invalid)",
+    "java": "Define public class `Solution` (no package) with static methods:\n- `public static String rleEncode(String input)` (throw `IllegalArgumentException`)\n- `public static String rleDecode(String input)` (throw `IllegalArgumentException`)",
+    "typescript": "Export functions:\n- `export function rleEncode(input: string): string` (throw `Error`)\n- `export function rleDecode(input: string): string` (throw `Error`)"
+  }
+}

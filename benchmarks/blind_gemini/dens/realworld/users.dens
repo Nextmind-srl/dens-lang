@@ -1,0 +1,103 @@
+M main
+
+HTTP P /api/users registerUser [status=201]
+HTTP P /api/users/login loginUser
+HTTP G /api/user getCurrentUser [auth=*]
+HTTP U /api/user updateUser [auth=*]
+
+HTTP G /api/profiles/:username getProfile
+HTTP P /api/profiles/:username/follow followProfile [auth=*]
+HTTP D /api/profiles/:username/follow unfollowProfile [auth=*]
+
+F registerUser(ctx:ReqCtx)->?any{
+in := J.sub(ctx.Body, "user")
+username := strings.TrimSpace(J.str(in, "username"))
+email := strings.TrimSpace(J.str(in, "email"))
+password := J.str(in, "password")
+FAIL username == "" 422 "username: can't be blank"
+FAIL email == "" 422 "email: can't be blank"
+FAIL password == "" 422 "password: can't be blank"
+FAIL EmailCheck{Email: email}.Validate() != nil 422 "email: is invalid"
+FAIL users | ?(.username == username) | count > 0 409 "username: has already been taken"
+FAIL users | ?(.email == email) | count > 0 409 "email: has already been taken"
+u := User{Id: nextUserId, Username: username, Email: email, PassHash: hashPass(password)}
+nextUserId++
+users += u
+R J.obj("user", userView(u))
+}
+
+F loginUser(ctx:ReqCtx)->?any{
+in := J.sub(ctx.Body, "user")
+email := strings.TrimSpace(J.str(in, "email"))
+password := J.str(in, "password")
+FAIL email == "" 422 "email: can't be blank"
+FAIL password == "" 422 "password: can't be blank"
+FAIL EmailCheck{Email: email}.Validate() != nil 422 "email: is invalid"
+xs := users | ?(.email == email)
+FAIL len(xs) == 0 || xs[0].PassHash != hashPass(password) 401 "credentials: invalid"
+R J.obj("user", userView(xs[0]))
+}
+
+F getCurrentUser(ctx:ReqCtx)->?any{
+u := currentUser(ctx)!
+R J.obj("user", userView(u))
+}
+
+F updateUser(ctx:ReqCtx)->?any{
+u := currentUser(ctx)!
+in := J.sub(ctx.Body, "user")
+if J.present(in, "email") {
+	FAIL !J.has(in, "email") 422 "email: can't be blank"
+	em := strings.TrimSpace(J.str(in, "email"))
+	FAIL em == "" 422 "email: can't be blank"
+	FAIL EmailCheck{Email: em}.Validate() != nil 422 "email: is invalid"
+	FAIL users | ?(.email == em && .id != u.Id) | count > 0 409 "email: has already been taken"
+	u.Email = em
+}
+if J.present(in, "username") {
+	FAIL !J.has(in, "username") 422 "username: can't be blank"
+	un := strings.TrimSpace(J.str(in, "username"))
+	FAIL un == "" 422 "username: can't be blank"
+	FAIL users | ?(.username == un && .id != u.Id) | count > 0 409 "username: has already been taken"
+	u.Username = un
+}
+if J.present(in, "password") {
+	FAIL !J.has(in, "password") 422 "password: can't be blank"
+	pw := J.str(in, "password")
+	FAIL pw == "" 422 "password: can't be blank"
+	FAIL len(pw) < 8 422 "password: is too short (minimum is 8 characters)"
+	u.PassHash = hashPass(pw)
+}
+if J.present(in, "bio") {
+	u.Bio = ? !J.has(in, "bio") => "" | _ => J.str(in, "bio")
+}
+if J.present(in, "image") {
+	u.Image = ? !J.has(in, "image") => "" | _ => J.str(in, "image")
+}
+for i := range users {
+	if users[i].Id == u.Id {
+		users[i] = u
+		break
+	}
+}
+R J.obj("user", userView(u))
+}
+
+F getProfile(ctx:ReqCtx)->?any{
+target := findUserByName(ctx.Params["username"])!
+R J.obj("profile", profileView(target, viewerId(ctx)))
+}
+
+F followProfile(ctx:ReqCtx)->?any{
+me := currentUser(ctx)!
+target := findUserByName(ctx.Params["username"])!
+follows[followKey(me.Id, target.Id)] = true
+R J.obj("profile", profileView(target, me.Id))
+}
+
+F unfollowProfile(ctx:ReqCtx)->?any{
+me := currentUser(ctx)!
+target := findUserByName(ctx.Params["username"])!
+delete(follows, followKey(me.Id, target.Id))
+R J.obj("profile", profileView(target, me.Id))
+}

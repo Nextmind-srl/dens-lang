@@ -1,0 +1,23 @@
+M smart_hub
+APP "Smart Hub (Dens)" sub="Kanban Spesa + Validazione FSM + Verifica Numeri Primi" theme=dark accent=#10b981
+FSM ItemState(Todo->Doing|Done,Doing->Done|Todo,Done->Todo)
+T Item(name:s[len>1],qty:i[1..999],cat:Food|Home|Tech|Other,st:ItemState)
+CRUD /shopping Item [R:* W:C,A] view=kanban:st+table
+ROUTE P /math/prime [*] tool="Verifica Numero Primo" in(n:i) => {
+let n=Number(I.n)
+if(!Number.isInteger(n)||n<2)return{n:n,prime:false}
+if(n>10000000)throw"LimitExceeded"
+for(let k=2;k*k<=n;k++)if(n%k===0)return{n:n,prime:false}
+return{n:n,prime:true}
+}
+VERIFY{
+G /shopping @G -> 403
+P /shopping @C {Latte,2,Food,Todo} -> 201
+P /shopping @C {X,0,Food,Todo} -> 400
+G /shopping?cat=Food @V -> 200:Latte
+U /shopping/1 @C {Latte,2,Food,Done} -> 200:Done
+D /shopping/1 @C -> 200
+P /math/prime @V {"n":17} -> 200:true
+P /math/prime @V {"n":18} -> 200:false
+P /math/prime @V {"n":99999999} -> 400:LimitExceeded
+}

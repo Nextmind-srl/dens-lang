@@ -1,0 +1,86 @@
+M erp
+I errors,strconv,time
+
+F initErpDB(dbPath:s)->?b{
+	db := sql.Open("sqlite", dbPath)!
+	db.SetMaxOpenConns(1)
+	erpDB = db
+	InitCustomerTable()!
+	InitInvoiceTable()!
+	InitInvoiceLineTable()!
+	InitAuditEntryTable()!
+	AuditHook = func(ctx ReqCtx, action, method, path string, status int, errMsg string) {
+		_, _ = SaveAuditEntry(AuditEntry{
+			TenantId: ctx.TenantId, UserId: ctx.UserId, Role: ctx.Role,
+			Action: action, Method: method, Path: path, Status: status,
+			ErrMsg: errMsg, CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		})
+	}
+	R true
+}
+
+F createCustomer(ctx:ReqCtx, c:Customer)->?Customer{
+	c.TenantId = ctx.TenantId
+	R SaveCustomer(c)!
+}
+
+F createInvoice(ctx:ReqCtx, req:CreateInvoiceReq)->?InvoiceDetail{
+	cust := GetCustomer(req.CustomerId) !! _ => return InvoiceDetail{}, HTTPErr(404, "customer not found")
+	if cust.TenantId != ctx.TenantId { return InvoiceDetail{}, HTTPErr(403, "cross-tenant access denied") }
+	if len(req.Lines) == 0 { return InvoiceDetail{}, HTTPErr(400, "at least one invoice line required") }
+
+	var sub int64
+	for _, ln := range req.Lines {
+		sub += int64(ln.Qty) * ln.UnitPrice
+	}
+	vat := MONEY.pct(sub, req.VatPct)
+	tot := sub + vat
+	inv := Invoice{
+		TenantId: ctx.TenantId, CustomerId: req.CustomerId, Number: req.Number,
+		Subtotal: sub, Vat: vat, Total: tot, Status: InvDraft,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	var savedLines []InvoiceLine
+	TX in erpDB {
+		inv = SaveInvoiceTx(tx, inv)!
+		for _, ln := range req.Lines {
+			if ln.Qty <= 0 || ln.UnitPrice <= 0 {
+				return errors.New("invalid line qty or unitPrice")
+			}
+			row := InvoiceLine{
+				InvoiceId: inv.Id, Sku: ln.Sku, Qty: ln.Qty,
+				UnitPrice: ln.UnitPrice, LineTotal: int64(ln.Qty) * ln.UnitPrice,
+			}
+			row = SaveInvoiceLineTx(tx, row)!
+			savedLines = append(savedLines, row)
+		}
+	}
+	R InvoiceDetail{Invoice: inv, Lines: savedLines, TotalFormatted: MONEY.format(inv.Total)}
+}
+
+F getInvoice(ctx:ReqCtx, id:s)->?InvoiceDetail{
+	nid := strconv.Atoi(id) !! _ => return InvoiceDetail{}, HTTPErr(400, "invalid invoice id")
+	inv := GetInvoice(nid) !! _ => return InvoiceDetail{}, HTTPErr(404, "invoice not found")
+	if inv.TenantId != ctx.TenantId { return InvoiceDetail{}, HTTPErr(403, "cross-tenant access denied") }
+	lines := ListInvoiceLine("invoiceId=? ORDER BY id ASC", inv.Id) ?? []InvoiceLine{}
+	R InvoiceDetail{Invoice: inv, Lines: lines, TotalFormatted: MONEY.format(inv.Total)}
+}
+
+F listInvoices(ctx:ReqCtx)->?PagedInvoices{
+	items, total, err := PageInvoice("tenantId=? ORDER BY id DESC", 20, 0, ctx.TenantId)
+	if err != nil { return PagedInvoices{}, err }
+	R PagedInvoices{Items: items, Total: total}
+}
+
+F issueInvoice(ctx:ReqCtx, id:s)->?Invoice{
+	nid := strconv.Atoi(id) !! _ => return Invoice{}, HTTPErr(400, "invalid invoice id")
+	inv := GetInvoice(nid) !! _ => return Invoice{}, HTTPErr(404, "invoice not found")
+	if inv.TenantId != ctx.TenantId { return Invoice{}, HTTPErr(403, "cross-tenant access denied") }
+	inv.Status.CanTransition(InvIssued) !! e => return Invoice{}, HTTPErr(409, e.Error())
+	inv.Status = InvIssued
+	R SaveInvoice(inv)!
+}
+
+F sweepOverdue(){
+	cronTicks.Add(1)
+}

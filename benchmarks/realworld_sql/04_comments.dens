@@ -1,0 +1,30 @@
+M main
+
+HTTP P /api/articles/:slug/comments addComment [auth=*] [status=201]
+HTTP G /api/articles/:slug/comments listComments
+HTTP D /api/articles/:slug/comments/:id deleteComment [auth=*] [status=204]
+
+F addComment(ctx:ReqCtx)->?any{
+a := articleBySlug(ctx.Params["slug"])!
+body := J.str(ctx.Body, "comment.body")
+FAIL body == "" 422 "body: can't be blank"
+now := stamp()
+c := SaveComment(Comment{ArticleId: a.Id, AuthorId: uid(ctx), Body: body, CreatedAt: now, UpdatedAt: now})!
+R J.obj("comment", commentView(c, uid(ctx)))
+}
+
+F listComments(ctx:ReqCtx)->?any{
+a := articleBySlug(ctx.Params["slug"])!
+cs := ListComment("articleId=? ORDER BY id", a.Id)!
+views := cs | @(commentView(., uid(ctx)))
+R J.obj("comments", views)
+}
+
+F deleteComment(ctx:ReqCtx)->?any{
+a := articleBySlug(ctx.Params["slug"])!
+cs := ListComment("id=? AND articleId=?", atoiOr(ctx.Params["id"], -1), a.Id)!
+FAIL len(cs) == 0 404 "comment: not found"
+FAIL cs[0].AuthorId != uid(ctx) 403 "comment: forbidden"
+DeleteComment(cs[0].Id)!
+R nil
+}

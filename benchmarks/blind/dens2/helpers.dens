@@ -1,0 +1,85 @@
+M main
+F now()->s{
+R time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+}
+
+F nz(v:s)->any{
+R ? v == "" => nil | _ => v
+}
+
+F authUser(ctx:ReqCtx)->?User{
+h := ctx.Headers["Authorization"]
+FAIL h == "" 401 "token: is missing"
+rc := AUTH.verify(strings.TrimPrefix(h, "Token "), secret) !! e => return User{}, HTTPErr(401, "token: is invalid")
+uid := strconv.Atoi(rc.UserId) ?? 0
+us := users | ?(.id == uid)
+FAIL len(us) == 0 401 "token: is invalid"
+R us[0]
+}
+
+F optUser(ctx:ReqCtx)->i{
+u := authUser(ctx) ?? User{}
+R u.Id
+}
+
+F userView(u:User)->any{
+tok := AUTH.sign(strconv.Itoa(u.Id), "user", "", secret)
+R J.obj("user", J.obj("email", u.Email, "username", u.Username, "bio", nz(u.Bio), "image", nz(u.Image), "token", tok))
+}
+
+F isFollowing(viewer:i,target:i)->b{
+R len(follows | ?(.follower == viewer && .followee == target)) > 0
+}
+
+F profileObj(u:User,viewer:i)->any{
+R J.obj("username", u.Username, "bio", nz(u.Bio), "image", nz(u.Image), "following", isFollowing(viewer, u.Id))
+}
+
+F userById(id:i)->User{
+us := users | ?(.id == id)
+R us[0]
+}
+
+F userByName(name:s)->?User{
+us := users | ?(.username == name)
+FAIL len(us) == 0 404 "profile: not found"
+R us[0]
+}
+
+F favCount(aid:i)->i{
+R favs | ?(.articleId == aid) | count
+}
+
+F articleObj(a:Article,viewer:i,full:b)->any{
+fav := len(favs | ?(.userId == viewer && .articleId == a.Id)) > 0
+author := profileObj(userById(a.AuthorId), viewer)
+tags := ? a.TagList == nil => []string{} | _ => a.TagList
+base := J.obj("slug", a.Slug, "title", a.Title, "description", a.Description, "tagList", tags, "createdAt", a.CreatedAt, "updatedAt", a.UpdatedAt, "favorited", fav, "favoritesCount", favCount(a.Id), "author", author)
+R ? full => J.obj("slug", a.Slug, "title", a.Title, "description", a.Description, "body", a.Body, "tagList", tags, "createdAt", a.CreatedAt, "updatedAt", a.UpdatedAt, "favorited", fav, "favoritesCount", favCount(a.Id), "author", author) | _ => base
+}
+
+F findArticle(slug:s)->?Article{
+as := articles | ?(.slug == slug)
+FAIL len(as) == 0 404 "article: not found"
+R as[0]
+}
+
+F slugify(title:s)->s{
+low := strings.ToLower(title)
+parts := strings.FieldsFunc(low, func(r rune) bool {
+R !unicode.IsLetter(r) && !unicode.IsDigit(r)
+})
+R strings.Join(parts, "-")
+}
+
+F pageOf(all:[]Article,ctx:ReqCtx)->any{
+limit := strconv.Atoi(ctx.Query["limit"]) ?? 20
+offset := strconv.Atoi(ctx.Query["offset"]) ?? 0
+viewer := optUser(ctx)
+sorted := slices.Clone(all)
+slices.Reverse(sorted)
+from := min(max(offset, 0), len(sorted))
+to := min(from + max(limit, 0), len(sorted))
+items := sorted[from:to] | @(articleObj(., viewer, false))
+R J.obj("articles", items, "articlesCount", len(sorted))
+}

@@ -1,0 +1,20 @@
+M pdf_summarizer
+APP "PDF & Document Summarizer" sub="Carica PDF, TXT, CSV o immagini ed estrai riassunti locali o con AI Gemini multimodale" theme=dark accent=#8b5cf6
+T Document(title:s[len>1],attachment:file,category:Contratto|Fattura|Report|Altro)
+CRUD /docs Document [R:* W:C,A] view=table
+ROUTE P /pdf/summarize [*] tool="Riassumi PDF / Documento" in(doc:file,mode:Rapido|AI_Gemini,question:s) => {
+if(!I.doc)throw"Carica prima un file!"
+let i=S.fi(I.doc),t=S.ft(I.doc)
+if(I.mode=="AI_Gemini")return{filename:i.name||"doc",mode:"AI Gemini Multimodale",summary:S.ai(I.question||"Crea un riassunto strutturato in italiano per punti chiave",I.doc)}
+if(!t||!t.trim())return{filename:i.name||"doc",mode:"Rapido",summary:"PDF scansionato o immagine: seleziona AI_Gemini per analisi multimodale!"}
+let words=t.trim().split(/\s+/).length
+return{filename:i.name||"doc",size_kb:Math.max(1,Math.round((i.size||0)/1024)),words:words,mode:"Rapido (Puro Go)",summary:t.trim().slice(0,700)}
+}
+VERIFY{
+G /docs @G -> 403
+P /docs @C {"title":"Contratto 2026","attachment":{"name":"c.pdf","mime":"application/pdf","size":2048,"base64":"JVBERi0="},"category":"Contratto"} -> 201
+G /docs @V -> 200:Contratto 2026
+P /pdf/summarize @G {"doc":"x"} -> 403
+P /pdf/summarize @V {"doc":{"name":"nota.txt","text":"Fatturato Q4 in crescita del 24%"},"mode":"Rapido"} -> 200:crescita
+P /pdf/summarize @V {"doc":""} -> 400
+}

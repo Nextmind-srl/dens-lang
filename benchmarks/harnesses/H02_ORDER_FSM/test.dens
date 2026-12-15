@@ -1,0 +1,31 @@
+M eval
+I fmt,time
+
+TEST hiddenOrderFsm{
+  if !canTransition("DRAFT", "PAID") || !canTransition("DRAFT", "CANCELLED") || !canTransition("PAID", "SHIPPED") || !canTransition("PAID", "REFUNDED") || !canTransition("SHIPPED", "DELIVERED") || !canTransition("DELIVERED", "REFUNDED") {
+    t.Fatalf("valid transitions failed")
+  }
+  if canTransition("DRAFT", "SHIPPED") || canTransition("CANCELLED", "PAID") || canTransition("REFUNDED", "PAID") || canTransition("PAID", "PAID") || canTransition("UNKNOWN", "PAID") {
+    t.Fatalf("invalid transitions allowed")
+  }
+
+  end1, err1 := applyTransitions("DRAFT", []string{"PAID", "SHIPPED", "DELIVERED", "REFUNDED"})
+  if err1 != nil || end1 != "REFUNDED" { t.Fatalf("happy path failed: %s %v", end1, err1) }
+
+  end2, err2 := applyTransitions("DRAFT", []string{})
+  if err2 != nil || end2 != "DRAFT" { t.Fatalf("empty steps failed: %s %v", end2, err2) }
+
+  if _, err := applyTransitions("DRAFT", []string{"PAID", "CANCELLED"}); err == nil { t.Fatalf("paid->cancelled must fail") }
+  if _, err := applyTransitions("INVALID", []string{"PAID"}); err == nil { t.Fatalf("invalid initial must fail") }
+
+  t0 := time.Now()
+  steps := []string{"PAID", "SHIPPED", "DELIVERED", "REFUNDED"}
+  ok := 0
+  for i := 0; i < 20000; i++ {
+    st, err := applyTransitions("DRAFT", steps)
+    if err == nil && st == "REFUNDED" { ok++ }
+  }
+  ms := float64(time.Since(t0).Microseconds()) / 1000.0
+  if ok != 20000 { t.Fatalf("bench sanity") }
+  fmt.Printf("RUNTIME_MS=%.3f\n", ms)
+}

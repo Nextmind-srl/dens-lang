@@ -1,0 +1,35 @@
+M main
+F commentObj(c:Comment,viewer:i)->any{
+R J.obj("id", c.Id, "body", c.Body, "createdAt", c.CreatedAt, "updatedAt", c.UpdatedAt, "author", profileObj(userById(c.AuthorId), viewer))
+}
+
+F addComment(ctx:ReqCtx)->?any{
+me := authUser(ctx)!
+a := findArticle(ctx.Params["slug"])!
+body := J.str(J.sub(ctx.Body, "comment"), "body")
+FAIL strings.TrimSpace(body) == "" 422 "body: can't be blank"
+ts := now()
+c := Comment{Id: nextComment, ArticleId: a.Id, AuthorId: me.Id, Body: body, CreatedAt: ts, UpdatedAt: ts}
+nextComment++
+comments += c
+R J.obj("comment", commentObj(c, me.Id))
+}
+
+F listComments(ctx:ReqCtx)->?any{
+a := findArticle(ctx.Params["slug"])!
+viewer := optUser(ctx)
+cs := comments | ?(.articleId == a.Id) | @(commentObj(., viewer))
+R J.obj("comments", cs)
+}
+
+F deleteComment(ctx:ReqCtx)->?any{
+me := authUser(ctx)!
+a := findArticle(ctx.Params["slug"])!
+id := strconv.Atoi(ctx.Params["id"]) ?? -1
+cs := comments | ?(.id == id && .articleId == a.Id)
+FAIL len(cs) == 0 404 "comment: not found"
+FAIL cs[0].AuthorId != me.Id 403 "comment: forbidden"
+commentsKept := comments | ?(.id != id)
+comments = commentsKept
+R nil
+}

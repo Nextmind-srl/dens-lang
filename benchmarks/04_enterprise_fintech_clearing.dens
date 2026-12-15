@@ -1,0 +1,177 @@
+M clearing
+I context,errors,fmt,math,strings
+FSM PaymentState(Draft->PendingKYC|Cancelled,PendingKYC->Approved|Rejected|Escalated,Escalated->Approved|Rejected,Approved->Settled|PayFailed,PayFailed->PendingKYC|Reversed,Settled->Refunded)
+FSM InvoiceState(Issued->PartPaid|InvPaid|Overdue|Disputed,PartPaid->InvPaid|Overdue,Overdue->InvPaid|WrittenOff,Disputed->Issued|WrittenOff)
+FSM RiskTier(RiskLow->RiskMed|RiskHigh,RiskMed->RiskLow|RiskHigh|RiskBlocked,RiskHigh->RiskMed|RiskBlocked)
+T Merchant(id:s[len>2],name:s[len>2],email:s[email],country:s[len>=2],dailyLimitEur:f[>0],kycLevel:i[1..3],active:b)
+T Counterparty(iban:s[len>10],bic:s[len>=8],country:s[len>=2],sanctioned:b)
+T PaymentTx(txId:s[len>3],merchantId:s[len>2],currency:s[len>=3],amount:f[>0],country:s[len>=2],kycLevel:i[1..3],hourUtc:i[0..23],status:PaymentState)
+T Invoice(invId:s[len>3],merchantId:s[len>2],amountEur:f[>0],paidEur:f[>=0],daysLate:i[0..3650],status:InvoiceState)
+T FXQuote(pair:s[len>=6],rate:f[>0],spreadBps:f[>=0])
+T FraudResult(txId:s,score:i,tier:RiskTier,feeEur:f,eurAmount:f,approved:b)
+T TransitionReq(txId:s[len>3],from:PaymentState,to:PaymentState)
+T TransitionRes(txId:s,from:PaymentState,to:PaymentState,ok:b)
+T ReconcileReq(merchantId:s[len>2],txs:[]PaymentTx,invoices:[]Invoice)
+T ReconcileReport(merchantId:s,settledEur:f,settledCount:i,highRiskCount:i,overdueEur:f,disputedEur:f,netCoveragePct:f)
+memo(5m) F getFXQuote(pair:s)->?FXQuote[net]{
+p := strings.ToUpper(strings.TrimSpace(pair))
+if p == "EUR/EUR" { return FXQuote{Pair:"EUR/EUR",Rate:1.0,SpreadBps:0}, nil }
+if p == "USD/EUR" { return FXQuote{Pair:"USD/EUR",Rate:0.92,SpreadBps:15}, nil }
+if p == "GBP/EUR" { return FXQuote{Pair:"GBP/EUR",Rate:1.17,SpreadBps:20}, nil }
+if p == "CHF/EUR" { return FXQuote{Pair:"CHF/EUR",Rate:1.06,SpreadBps:12}, nil }
+if p == "JPY/EUR" { return FXQuote{Pair:"JPY/EUR",Rate:0.0061,SpreadBps:25}, nil }
+return FXQuote{}, fmt.Errorf("unsupported fx pair: %s", p)
+}
+F convertToEUR(amount:f,currency:s)->?f{
+q=getFXQuote(strings.ToUpper(currency)+"/EUR")!
+gross := amount * q.Rate
+spread := gross * (q.SpreadBps / 10000.0)
+R math.Round((gross-spread)*100) / 100
+}
+F countryRiskPoints(country:s)->i{
+c := strings.ToUpper(country)
+R ? c=="KP"||c=="IR"||c=="SY"=>85 | c=="KY"||c=="PA"||c=="VG"=>40 | c=="IT"||c=="DE"||c=="FR"||c=="CH"=>5 | _=>20
+}
+F amountRiskPoints(eur:f)->i{
+R ? eur>=100000=>45 | eur>=25000=>25 | eur>=5000=>10 | _=>0
+}
+F classifyRisk(score:i)->RiskTier{
+R ? score>=80=>RiskBlocked | score>=55=>RiskHigh | score>=30=>RiskMed | _=>RiskLow
+}
+F calcFeeBps(tier:RiskTier,kycLevel:i)->f{
+R ? tier==RiskBlocked=>0.0 | tier==RiskHigh=>145.0 | tier==RiskMed&&kycLevel<2=>95.0 | tier==RiskMed=>65.0 | _=>35.0
+}
+F evaluatePayment(tx:PaymentTx)->?FraudResult{
+tx.Validate()!
+eur=convertToEUR(tx.Amount,tx.Currency)!
+score := countryRiskPoints(tx.Country) + amountRiskPoints(eur)
+if tx.KycLevel == 1 { score += 15 }
+if tx.HourUtc < 5 || tx.HourUtc > 22 { score += 10 }
+if score > 100 { score = 100 }
+tier := classifyRisk(score)
+bps := calcFeeBps(tier, tx.KycLevel)
+fee := math.Round(eur*(bps/10000.0)*100) / 100
+R FraudResult{TxId:tx.TxId,Score:score,Tier:tier,FeeEur:fee,EurAmount:eur,Approved:tier!=RiskBlocked}
+}
+F applyTransition(req:TransitionReq)->?TransitionRes{
+req.Validate()!
+req.From.CanTransition(req.To)!
+R TransitionRes{TxId:req.TxId,From:req.From,To:req.To,Ok:true}
+}
+F txEurSafe(tx:PaymentTx)->f{
+eur=convertToEUR(tx.Amount,tx.Currency) ?? 0.0
+R eur
+}
+F settledVolumeEUR(txs:[]PaymentTx)->f{
+R txs | ?(.status==Settled) | @(txEurSafe(_it)) | sum
+}
+F countSettledTx(txs:[]PaymentTx)->i{
+R txs | ?(.status==Settled) | count
+}
+F countHighAmountTx(txs:[]PaymentTx)->i{
+R txs | ?(.amount>=25000) | count
+}
+F overdueBalanceEUR(invs:[]Invoice)->f{
+R invs | ?(.status==Overdue) | @(.amountEur-.paidEur) | sum
+}
+F disputedBalanceEUR(invs:[]Invoice)->f{
+R invs | ?(.status==Disputed) | @(.amountEur-.paidEur) | sum
+}
+F buildReconciliation(req:ReconcileReq)->?ReconcileReport{
+req.Validate()!
+setVol := settledVolumeEUR(req.Txs)
+setCnt := countSettledTx(req.Txs)
+hiCnt := countHighAmountTx(req.Txs)
+ovBal := overdueBalanceEUR(req.Invoices)
+dispBal := disputedBalanceEUR(req.Invoices)
+denom := ovBal + dispBal + setVol
+cov := 100.0
+if denom > 0 { cov = math.Round((setVol/denom)*10000) / 100 }
+R ReconcileReport{MerchantId:req.MerchantId,SettledEur:setVol,SettledCount:setCnt,HighRiskCount:hiCnt,OverdueEur:ovBal,DisputedEur:dispBal,NetCoveragePct:cov}
+}
+F settleSingleTx(ctx:context.Context,tx:PaymentTx)->?s[net]{
+if ctx.Err() != nil { return "", ctx.Err() }
+if err := tx.Validate(); err != nil { return "", err }
+if strings.Contains(tx.TxId, "TIMEOUT") { return "", errors.New("clearing house unavailable") }
+res, err := evaluatePayment(tx)
+if err != nil { return "", err }
+if !res.Approved { return "", fmt.Errorf("tx %s blocked by fraud engine (score=%d)", tx.TxId, res.Score) }
+R fmt.Sprintf("SETTLED:%s:%.2fEUR:fee=%.2f", tx.TxId, res.EurAmount, res.FeeEur)
+}
+F clearPaymentsParallel(txs:[]PaymentTx)->?[]s[net,conc]{
+R par(8) txs | retry(3,10ms) timeout(2s) settleSingleTx!
+}
+F verifyAuditChunk(ids:[]s)->err{
+if len(ids) == 0 { return errors.New("empty chunk") }
+for _, id := range ids { if strings.HasPrefix(id, "BAD") { return errors.New("corrupt audit id") } }
+return nil
+}
+F dispatchAuditBatches(ids:[]s)->?i[io]{
+batch(4) ids | verifyAuditChunk!
+total := 0
+loop(k:=0,k<len(ids))->k++ {
+total++
+}
+R total
+}
+HTTP G /api/fx/rate getFXQuote
+HTTP P /api/payments/score evaluatePayment
+HTTP P /api/payments/transition applyTransition
+HTTP P /api/invoices/reconcile buildReconciliation
+TEST validationAndFSM{
+Merchant{Id:"MRC-01",Name:"Nextmind Treasury",Email:"ops@nextmind.it",Country:"IT",DailyLimitEur:500000,KycLevel:3,Active:true}.Validate()!ok
+Merchant{Id:"M",Name:"A",Email:"invalid",Country:"I",DailyLimitEur:-10,KycLevel:9,Active:true}.Validate()!err
+Counterparty{Iban:"IT60X0542811101000000123456",Bic:"BCITITMM",Country:"IT",Sanctioned:false}.Validate()!ok
+Counterparty{Iban:"SHORT",Bic:"ABC",Country:"I",Sanctioned:false}.Validate()!err
+Draft.CanTransition(PendingKYC)!ok
+PendingKYC.CanTransition(Approved)!ok
+Approved.CanTransition(Settled)!ok
+Draft.CanTransition(Settled)!err
+Issued.CanTransition(Overdue)!ok
+WrittenOff.CanTransition(InvPaid)!err
+}
+TEST fraudAndFX{
+q, err := getFXQuote("USD/EUR")
+if err != nil || q.Rate != 0.92 { t.Fatalf("fx failed: %v %v", q, err) }
+q2, err := getFXQuote("USD/EUR")
+if err != nil || q2.Rate != 0.92 { t.Fatalf("memo fx failed: %v", err) }
+_, badFx := getFXQuote("ZZZ/EUR")
+if badFx == nil { t.Fatalf("expected unsupported fx error") }
+txOk := PaymentTx{TxId:"TX-1001",MerchantId:"MRC-01",Currency:"EUR",Amount:1200,Country:"IT",KycLevel:3,HourUtc:14,Status:PendingKYC}
+rOk, err := evaluatePayment(txOk)
+if err != nil || !rOk.Approved || rOk.Tier != RiskLow { t.Fatalf("expected low risk approval, got %+v err=%v", rOk, err) }
+txBad := PaymentTx{TxId:"TX-9999",MerchantId:"MRC-01",Currency:"USD",Amount:150000,Country:"KP",KycLevel:1,HourUtc:2,Status:PendingKYC}
+rBad, err := evaluatePayment(txBad)
+if err != nil || rBad.Approved || rBad.Tier != RiskBlocked { t.Fatalf("expected blocked high risk, got %+v err=%v", rBad, err) }
+}
+TEST reconciliationPipelines{
+txs := []PaymentTx{{TxId:"TX-01",MerchantId:"MRC-01",Currency:"EUR",Amount:10000,Country:"IT",KycLevel:3,HourUtc:10,Status:Settled},{TxId:"TX-02",MerchantId:"MRC-01",Currency:"EUR",Amount:30000,Country:"DE",KycLevel:3,HourUtc:11,Status:Settled},{TxId:"TX-03",MerchantId:"MRC-01",Currency:"EUR",Amount:5000,Country:"FR",KycLevel:2,HourUtc:12,Status:Cancelled}}
+invs := []Invoice{{InvId:"INV-01",MerchantId:"MRC-01",AmountEur:8000,PaidEur:2000,DaysLate:30,Status:Overdue},{InvId:"INV-02",MerchantId:"MRC-01",AmountEur:4000,PaidEur:0,DaysLate:10,Status:Disputed}}
+rep, err := buildReconciliation(ReconcileReq{MerchantId:"MRC-01",Txs:txs,Invoices:invs})
+if err != nil || rep.SettledEur != 40000 || rep.SettledCount != 2 || rep.HighRiskCount != 1 || rep.OverdueEur != 6000 || rep.DisputedEur != 4000 || rep.NetCoveragePct != 80 { t.Fatalf("unexpected reconcile report: %+v err=%v", rep, err) }
+}
+TEST parallelClearingAndBatch{
+txs := []PaymentTx{{TxId:"TX-A1",MerchantId:"MRC-01",Currency:"EUR",Amount:500,Country:"IT",KycLevel:3,HourUtc:10,Status:Approved},{TxId:"TX-A2",MerchantId:"MRC-01",Currency:"USD",Amount:1000,Country:"DE",KycLevel:3,HourUtc:11,Status:Approved},{TxId:"TX-A3",MerchantId:"MRC-01",Currency:"GBP",Amount:800,Country:"FR",KycLevel:2,HourUtc:14,Status:Approved},{TxId:"TX-A4",MerchantId:"MRC-01",Currency:"CHF",Amount:400,Country:"CH",KycLevel:3,HourUtc:15,Status:Approved}}
+res, err := clearPaymentsParallel(txs)
+if err != nil || len(res) != 4 || !strings.HasPrefix(res[0], "SETTLED:TX-A1") { t.Fatalf("parallel clearing failed: %v %v", res, err) }
+cnt, err := dispatchAuditBatches([]string{"A1","A2","A3","A4","A5","A6","A7","A8","A9"})
+if err != nil || cnt != 9 { t.Fatalf("batch dispatch failed: %d %v", cnt, err) }
+_, badB := dispatchAuditBatches([]string{"A1","BAD-2"})
+if badB == nil { t.Fatalf("expected batch audit error") }
+}
+TEST httpEndpointsE2E{
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+wFx := httptest.NewRecorder()
+mux.ServeHTTP(wFx, httptest.NewRequest("GET", "/api/fx/rate?pair=GBP/EUR", nil))
+if wFx.Code != 200 || !strings.Contains(wFx.Body.String(), `"rate":1.17`) { t.Fatalf("fx http failed: %d %s", wFx.Code, wFx.Body.String()) }
+wScore := httptest.NewRecorder()
+mux.ServeHTTP(wScore, httptest.NewRequest("POST", "/api/payments/score", strings.NewReader(`{"txId":"TX-2001","merchantId":"MRC-01","currency":"EUR","amount":2500,"country":"IT","kycLevel":3,"hourUtc":11,"status":"PendingKYC"}`)))
+if wScore.Code != 200 || !strings.Contains(wScore.Body.String(), `"approved":true`) { t.Fatalf("score http failed: %d %s", wScore.Code, wScore.Body.String()) }
+wBad := httptest.NewRecorder()
+mux.ServeHTTP(wBad, httptest.NewRequest("POST", "/api/payments/transition", strings.NewReader(`{"txId":"TX-2001","from":"Draft","to":"Settled"}`)))
+if wBad.Code != 400 { t.Fatalf("expected 400 invalid FSM transition, got %d %s", wBad.Code, wBad.Body.String()) }
+wTr := httptest.NewRecorder()
+mux.ServeHTTP(wTr, httptest.NewRequest("POST", "/api/payments/transition", strings.NewReader(`{"txId":"TX-2001","from":"PendingKYC","to":"Approved"}`)))
+if wTr.Code != 200 || !strings.Contains(wTr.Body.String(), `"ok":true`) { t.Fatalf("valid transition failed: %d %s", wTr.Code, wTr.Body.String()) }
+}

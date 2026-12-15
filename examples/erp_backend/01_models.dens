@@ -1,0 +1,22 @@
+M erp
+I database/sql,sync/atomic
+USE _ "modernc.org/sqlite"
+VAR erpDB:*sql.DB
+VAR cronTicks:atomic.Int64
+
+FSM InvoiceState(InvDraft->InvIssued|InvVoid,InvIssued->InvPaid|InvOverdue|InvVoid,InvOverdue->InvPaid|InvVoid)
+
+T Customer(id:i,tenantId:s[nonempty],name:s[nonempty],vatCode:s[len>=5],email:s[email])
+T Invoice(id:i,tenantId:s[nonempty],customerId:i[>0],number:s[nonempty],subtotal:money,vat:money,total:money,status:InvoiceState,createdAt:ts)
+T InvoiceLine(id:i,invoiceId:i,sku:s[nonempty],qty:i[>0],unitPrice:money,lineTotal:money)
+T AuditEntry(id:i,tenantId:s,userId:s,role:s,action:s,method:s,path:s,status:i,errMsg:s,createdAt:ts)
+
+T LineInput(sku:s[nonempty],qty:i,unitPrice:money)
+T CreateInvoiceReq(customerId:i[>0],number:s[nonempty],vatPct:f[0..50],lines:[]LineInput)
+T InvoiceDetail(invoice:Invoice,lines:[]InvoiceLine,totalFormatted:s)
+T PagedInvoices(items:[]Invoice,total:i)
+
+STORE Customer in erpDB as "customers"
+STORE Invoice in erpDB as "invoices"
+STORE InvoiceLine in erpDB as "invoice_lines"
+STORE AuditEntry in erpDB as "audit_entries"

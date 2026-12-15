@@ -1,0 +1,29 @@
+M restsvc
+T QuoteReq(sku:s[len>2],qty:i[1..10000],unitPrice:f[>0])
+T QuoteRes(sku:s,qty:i,discountPct:f,total:f)
+F tierDiscount(qty:i)->f{
+R ? qty>=100=>20.0 | qty>=50=>10.0 | qty>=10=>5.0 | _=>0.0
+}
+memo(5m) F calcQuote(req:QuoteReq)->?QuoteRes{
+req.Validate()!
+d := tierDiscount(req.Qty)
+tot := float64(req.Qty) * req.UnitPrice * (1.0 - d/100.0)
+R QuoteRes{Sku:req.Sku,Qty:req.Qty,DiscountPct:d,Total:tot}
+}
+HTTP P /api/quote calcQuote
+TEST restsvc{
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+r1 := httptest.NewRequest("POST", "/api/quote", strings.NewReader(`{"sku":"PRO-01","qty":100,"unitPrice":10}`))
+w1 := httptest.NewRecorder()
+mux.ServeHTTP(w1, r1)
+if w1.Code != 200 || !strings.Contains(w1.Body.String(), `"total":800`) { t.Fatalf("got %d %s", w1.Code, w1.Body.String()) }
+r2 := httptest.NewRequest("POST", "/api/quote", strings.NewReader(`{"sku":"X","qty":0,"unitPrice":-5}`))
+w2 := httptest.NewRecorder()
+mux.ServeHTTP(w2, r2)
+if w2.Code != 400 { t.Fatalf("expected 400 validation error, got %d", w2.Code) }
+r3 := httptest.NewRequest("POST", "/api/quote", strings.NewReader(`{"sku":"PRO-01","qty":100,"unitPrice":10}`))
+w3 := httptest.NewRecorder()
+mux.ServeHTTP(w3, r3)
+if w3.Code != 200 || !strings.Contains(w3.Body.String(), `"total":800`) { t.Fatalf("memoized call failed: %d", w3.Code) }
+}

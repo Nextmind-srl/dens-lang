@@ -1,0 +1,125 @@
+M main
+// RealWorld (Conduit) API in Dens - SQLite persistence via STORE (modernc.org/sqlite, pure Go).
+I database/sql
+USE _ "modernc.org/sqlite"
+
+T User(id:i,username:s,email:s,hash:s,bio:s,image:s)
+T Article(id:i,slug:s,title:s,description:s,body:s,tags:[]s,authorId:i,createdAt:s,updatedAt:s)
+T Comment(id:i,articleId:i,authorId:i,body:s,createdAt:s,updatedAt:s)
+T Follow(id:i,follower:i,followee:i)
+T Favorite(id:i,articleId:i,userId:i)
+STORE User in db as "users"
+STORE Article in db as "articles"
+STORE Comment in db as "comments"
+STORE Follow in db as "follows"
+STORE Favorite in db as "favorites"
+
+// one query per page: article + author + following + favorited + favoritesCount (no N+1)
+T ArticleRow(id:i,slug:s,title:s,description:s,body:s,tags:[]s,createdAt:s,updatedAt:s,author:s,bio:s,image:s,following:b,favorited:b,favCount:i)
+QUERY articleRows(viewer:i,slug:s,tag:s,author:s,fav:s,feed:i,limit:i,offset:i)->[]ArticleRow in db "SELECT a.id, a.slug, a.title, a.description, a.body, a.tags, a.createdAt, a.updatedAt, u.username, u.bio, u.image, EXISTS(SELECT 1 FROM follows x WHERE x.follower = :viewer AND x.followee = u.id), EXISTS(SELECT 1 FROM favorites f WHERE f.articleId = a.id AND f.userId = :viewer), (SELECT COUNT(*) FROM favorites f WHERE f.articleId = a.id) FROM articles a JOIN users u ON u.id = a.authorId WHERE (:slug = '' OR a.slug = :slug) AND (:tag = '' OR a.tags LIKE '%\"' || :tag || '\"%') AND (:author = '' OR u.username = :author) AND (:fav = '' OR a.id IN (SELECT f.articleId FROM favorites f JOIN users w ON w.id = f.userId WHERE w.username = :fav)) AND (:feed = 0 OR a.authorId IN (SELECT followee FROM follows WHERE follower = :feed)) ORDER BY a.id DESC LIMIT :limit OFFSET :offset"
+QUERY articleRow(viewer:i,slug:s)->ArticleRow in db "SELECT a.id, a.slug, a.title, a.description, a.body, a.tags, a.createdAt, a.updatedAt, u.username, u.bio, u.image, EXISTS(SELECT 1 FROM follows x WHERE x.follower = :viewer AND x.followee = u.id), EXISTS(SELECT 1 FROM favorites f WHERE f.articleId = a.id AND f.userId = :viewer), (SELECT COUNT(*) FROM favorites f WHERE f.articleId = a.id) FROM articles a JOIN users u ON u.id = a.authorId WHERE a.slug = :slug"
+QUERY articleCount(viewer:i,slug:s,tag:s,author:s,fav:s,feed:i)->i in db "SELECT COUNT(*) FROM articles a JOIN users u ON u.id = a.authorId WHERE (:slug = '' OR a.slug = :slug) AND (:tag = '' OR a.tags LIKE '%\"' || :tag || '\"%') AND (:author = '' OR u.username = :author) AND (:fav = '' OR a.id IN (SELECT f.articleId FROM favorites f JOIN users w ON w.id = f.userId WHERE w.username = :fav)) AND (:feed = 0 OR a.authorId IN (SELECT followee FROM follows WHERE follower = :feed))"
+
+VAR db:*sql.DB
+VAR lastStamp:string
+VAR reEmail:*regexp.Regexp=regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
+VAR reNonWord:*regexp.Regexp=regexp.MustCompile(`[^\p{L}\p{N}]+`)
+
+F openDB(path:s)->?{
+d := sql.Open("sqlite", path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)")!
+d.SetMaxOpenConns(1)
+db = d
+InitUserTable()!
+InitArticleTable()!
+InitCommentTable()!
+InitFollowTable()!
+InitFavoriteTable()!
+for _, ix := range []string{"users(username)", "users(email)", "articles(slug)", "articles(authorId)", "comments(articleId)", "follows(follower, followee)", "favorites(articleId, userId)", "favorites(userId)"} {
+_ = db.Exec("CREATE INDEX IF NOT EXISTS ix_" + reNonWord.ReplaceAllString(ix, "_") + " ON " + ix)!
+}
+R nil
+}
+
+F init(){
+HTTPErrorBody = errorBody
+AuthCheck = knownUser
+AUTH.setSecret(os.Getenv("JWT_SECRET"))
+}
+
+// handlers fail with "field: message" -> {"errors": {"field": ["message"]}}
+F errorBody(status:i,msg:s)->any{
+field, text, ok := strings.Cut(msg, ": ")
+field = ? !ok && status == 401 => "token" | !ok => "body" | _ => field
+text = ? msg == "missing token" => "is missing" | !ok && status == 401 => "is invalid" | !ok => msg | _ => text
+R J.obj("errors", J.obj(field, []string{text}))
+}
+
+F uid(ctx:ReqCtx)->i{
+R atoiOr(ctx.UserId, 0)
+}
+
+F knownUser(ctx:ReqCtx)->?{
+n := CountUser("id=?", uid(ctx))!
+FAIL n == 0 401 "token: is invalid"
+R nil
+}
+
+F stamp()->s{
+now := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+now = ? now <= lastStamp => time.Now().UTC().Add(time.Millisecond).Format("2006-01-02T15:04:05.000Z")
+lastStamp = now
+R now
+}
+
+F nullable(s:s)->any{
+R s == "" => nil
+R s
+}
+
+F hashPw(pw:s)->s{
+R fmt.Sprintf("%x", sha256.Sum256([]byte("conduit:" + pw)))
+}
+
+F atoiOr(s:s,def:i)->i{
+n, err := strconv.Atoi(s)
+R err != nil || n < 0 => def
+R n
+}
+
+F slugify(title:s)->s{
+R strings.Trim(reNonWord.ReplaceAllString(strings.ToLower(title), "-"), "-")
+}
+
+F uniq(xs:[]s)->[]s{
+seen := map[string]bool{"": true}
+out := []string{}
+for _, x := range xs {
+out = ? !seen[x] => append(out, x)
+seen[x] = true
+}
+R out
+}
+
+F count(n:i,err:error)->i{
+R n
+}
+
+F profileView(u:User,viewer:i)->{s:any}{
+R J.obj("username", u.Username, "bio", nullable(u.Bio), "image", nullable(u.Image), "following", count(CountFollow("follower=? AND followee=?", viewer, u.Id)) > 0)
+}
+
+F authorView(id:i,viewer:i)->{s:any}{
+u, _ := GetUser(id)
+R profileView(u, viewer)
+}
+
+F rowView(r:ArticleRow,full:b)->{s:any}{
+m := J.obj("slug", r.Slug, "title", r.Title, "description", r.Description, "body", r.Body, "tagList", r.Tags, "createdAt", r.CreatedAt, "updatedAt", r.UpdatedAt, "favorited", r.Favorited, "favoritesCount", r.FavCount, "author", J.obj("username", r.Author, "bio", nullable(r.Bio), "image", nullable(r.Image), "following", r.Following))
+R full => m
+delete(m, "body")
+R m
+}
+
+F commentView(c:Comment,viewer:i)->{s:any}{
+R J.obj("id", c.Id, "createdAt", c.CreatedAt, "updatedAt", c.UpdatedAt, "body", c.Body, "author", authorView(c.AuthorId, viewer))
+}

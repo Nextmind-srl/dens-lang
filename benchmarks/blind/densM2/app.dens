@@ -1,0 +1,350 @@
+M main
+I crypto/sha256,encoding/hex,log,net/http
+T User(id:i,username:s,email:s,pass:s,bio:s,image:s)
+T Article(id:i,slug:s,title:s,description:s,body:s,tags:[]s,authorId:i,favs:[]i,created:s,updated:s)
+T Comment(id:i,articleId:i,body:s,authorId:i,created:s,updated:s)
+VAR users:[]User
+VAR articles:[]Article
+VAR comments:[]Comment
+VAR follows:map[string]bool=map[string]bool{}
+VAR nextUser:i
+VAR nextArticle:i
+VAR nextComment:i
+VAR emailRe:*regexp.Regexp=regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
+VAR slugRe:*regexp.Regexp=regexp.MustCompile(`[^a-z0-9]+`)
+HTTP * [lock]
+HTTP POST /api/users register [status=201]
+HTTP POST /api/users/login login
+HTTP GET /api/user currentUser [auth=*]
+HTTP PUT /api/user updateUser [auth=*]
+HTTP GET /api/profiles/:username getProfile
+HTTP POST /api/profiles/:username/follow follow [auth=*]
+HTTP DELETE /api/profiles/:username/follow unfollow [auth=*]
+HTTP GET /api/articles listArticles
+HTTP GET /api/articles/feed feed [auth=*]
+HTTP POST /api/articles createArticle [auth=*] [status=201]
+HTTP GET /api/articles/:slug getArticle
+HTTP PUT /api/articles/:slug updateArticle [auth=*]
+HTTP DELETE /api/articles/:slug deleteArticle [auth=*] [status=204]
+HTTP POST /api/articles/:slug/favorite favorite [auth=*]
+HTTP DELETE /api/articles/:slug/favorite unfavorite [auth=*]
+HTTP POST /api/articles/:slug/comments addComment [auth=*] [status=201]
+HTTP GET /api/articles/:slug/comments listComments
+HTTP DELETE /api/articles/:slug/comments/:id deleteComment [auth=*] [status=204]
+HTTP GET /api/tags listTags
+
+F init(){
+HTTPErrorBody = errBody
+}
+
+F errBody(status:i,msg:s)->any{
+field, text, found := strings.Cut(msg, ": ")
+field = ? found => field | status == 401 => "token" | _ => "error"
+text = ? found => text | status == 401 => "is missing" | _ => msg
+R J.obj("errors", map[string][]string{field: {text}})
+}
+
+F now()->s{
+R time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+}
+
+F nullable(v:s)->any{
+R v == "" => nil
+R v
+}
+
+F hash(p:s)->s{
+h := sha256.Sum256([]byte(p))
+R hex.EncodeToString(h[:])
+}
+
+F fkey(a:i,b:i)->s{
+R fmt.Sprintf("%d>%d", a, b)
+}
+
+F viewer(ctx:ReqCtx)->i{
+id := strconv.Atoi(ctx.UserId) ?? 0
+R id
+}
+
+F userById(id:i)->User{
+R users | ?(.id == id) | first
+}
+
+F findUser(name:s)->?User{
+xs := users | ?(.username == name)
+FAIL len(xs) == 0 404 "profile: not found"
+R xs[0]
+}
+
+F findArticle(slug:s)->?Article{
+xs := articles | ?(.slug == slug)
+FAIL len(xs) == 0 404 "article: not found"
+R xs[0]
+}
+
+F required(in:s,key:s)->?s{
+v := J.str(in, key)
+FAIL v == "" 422 => key + ": can't be blank"
+R v
+}
+
+F checkEmail(email:s)->?{
+FAIL !emailRe.MatchString(email) 422 "email: is invalid"
+R nil
+}
+
+F userView(u:User)->any{
+token := AUTH.sign(strconv.Itoa(u.Id), "user", "", "")
+R J.obj("user", J.obj("username", u.Username, "email", u.Email, "bio", nullable(u.Bio), "image", nullable(u.Image), "token", token))
+}
+
+F profileMap(u:User,v:i)->any{
+R J.obj("username", u.Username, "bio", nullable(u.Bio), "image", nullable(u.Image), "following", follows[fkey(v, u.Id)])
+}
+
+F articleMap(a:Article,v:i,full:b)->any{
+m := map[string]any{
+"slug": a.Slug, "title": a.Title, "description": a.Description, "tagList": a.Tags,
+"createdAt": a.Created, "updatedAt": a.Updated,
+"favorited": slices.Contains(a.Favs, v), "favoritesCount": len(a.Favs),
+"author": profileMap(userById(a.AuthorId), v),
+}
+if full {
+m["body"] = a.Body
+}
+R m
+}
+
+F commentMap(c:Comment,v:i)->any{
+R J.obj("id", c.Id, "body", c.Body, "createdAt", c.Created, "updatedAt", c.Updated, "author", profileMap(userById(c.AuthorId), v))
+}
+
+F register(ctx:ReqCtx)->?any{
+in := J.sub(ctx.Body, "user")
+username := required(in, "username")!
+email := required(in, "email")!
+password := required(in, "password")!
+checkEmail(email)!
+FAIL users | ?(.username == username) | count > 0 409 "username: has already been taken"
+FAIL users | ?(.email == email) | count > 0 409 "email: has already been taken"
+nextUser++
+u := User{Id: nextUser, Username: username, Email: email, Pass: hash(password)}
+users += u
+R userView(u)
+}
+
+F login(ctx:ReqCtx)->?any{
+in := J.sub(ctx.Body, "user")
+email := required(in, "email")!
+password := required(in, "password")!
+checkEmail(email)!
+u := users | ?(.email == email) | first
+FAIL u.Id == 0 || u.Pass != hash(password) 401 "credentials: invalid"
+R userView(u)
+}
+
+F currentUser(ctx:ReqCtx)->?any{
+R userView(userById(viewer(ctx)))
+}
+
+F updateUser(ctx:ReqCtx)->?any{
+in := J.sub(ctx.Body, "user")
+u := userById(viewer(ctx))
+for _, k := range []string{"username", "email", "password"} {
+FAIL J.present(in, k) && J.str(in, k) == "" 422 => k + ": can't be blank"
+}
+email := J.str(in, "email", u.Email)
+checkEmail(email)!
+password := J.str(in, "password")
+FAIL J.present(in, "password") && len(password) < 8 422 "password: is too short"
+username := J.str(in, "username", u.Username)
+FAIL users | ?(.username == username && .id != u.Id) | count > 0 409 "username: has already been taken"
+FAIL users | ?(.email == email && .id != u.Id) | count > 0 409 "email: has already been taken"
+u.Username = username
+u.Email = email
+u.Bio = J.str(in, "bio", u.Bio)
+u.Image = J.str(in, "image", u.Image)
+u.Pass = ? password != "" => hash(password) | _ => u.Pass
+for i := range users {
+if users[i].Id == u.Id {
+users[i] = u
+}
+}
+R userView(u)
+}
+
+F getProfile(ctx:ReqCtx)->?any{
+u := findUser(ctx.Params["username"])!
+R J.obj("profile", profileMap(u, viewer(ctx)))
+}
+
+F follow(ctx:ReqCtx)->?any{
+u := findUser(ctx.Params["username"])!
+follows[fkey(viewer(ctx), u.Id)] = true
+R J.obj("profile", profileMap(u, viewer(ctx)))
+}
+
+F unfollow(ctx:ReqCtx)->?any{
+u := findUser(ctx.Params["username"])!
+delete(follows, fkey(viewer(ctx), u.Id))
+R J.obj("profile", profileMap(u, viewer(ctx)))
+}
+
+F page(ctx:ReqCtx,xs:[]Article)->any{
+v := viewer(ctx)
+limit := strconv.Atoi(ctx.Query["limit"]) ?? 20
+offset := strconv.Atoi(ctx.Query["offset"]) ?? 0
+sorted := slices.Clone(xs)
+slices.Reverse(sorted)
+lo := min(max(offset, 0), len(sorted))
+hi := min(lo + max(limit, 0), len(sorted))
+out := sorted[lo:hi] | @(articleMap(., v, false))
+R J.obj("articles", out, "articlesCount", len(sorted))
+}
+
+F listArticles(ctx:ReqCtx)->any{
+tag := ctx.Query["tag"]
+author := ctx.Query["author"]
+fav := ctx.Query["favorited"]
+au := users | ?(.username == author) | first
+fu := users | ?(.username == fav) | first
+xs := articles
+  | ?(tag == "" || slices.Contains(.tags, tag))
+  | ?(author == "" || .authorId == au.Id)
+  | ?(fav == "" || slices.Contains(.favs, fu.Id))
+R page(ctx, xs)
+}
+
+F feed(ctx:ReqCtx)->any{
+v := viewer(ctx)
+R page(ctx, articles | ?(follows[fkey(v, .authorId)]))
+}
+
+F getArticle(ctx:ReqCtx)->?any{
+a := findArticle(ctx.Params["slug"])!
+R J.obj("article", articleMap(a, viewer(ctx), true))
+}
+
+F slugify(title:s,id:i)->s{
+base := strings.Trim(slugRe.ReplaceAllString(strings.ToLower(title), "-"), "-")
+R base + "-" + strconv.Itoa(id)
+}
+
+F createArticle(ctx:ReqCtx)->?any{
+in := J.sub(ctx.Body, "article")
+title := required(in, "title")!
+desc := required(in, "description")!
+body := required(in, "body")!
+nextArticle++
+t := now()
+a := Article{Id: nextArticle, Slug: slugify(title, nextArticle), Title: title, Description: desc, Body: body, Tags: J.strs(in, "tagList"), AuthorId: viewer(ctx), Favs: []int{}, Created: t, Updated: t}
+articles += a
+R J.obj("article", articleMap(a, a.AuthorId, true))
+}
+
+F saveArticle(a:Article){
+for i := range articles {
+if articles[i].Id == a.Id {
+articles[i] = a
+}
+}
+}
+
+F updateArticle(ctx:ReqCtx)->?any{
+a := findArticle(ctx.Params["slug"])!
+FAIL a.AuthorId != viewer(ctx) 403 "article: forbidden"
+in := J.sub(ctx.Body, "article")
+for _, k := range []string{"title", "description", "body"} {
+FAIL J.present(in, k) && J.str(in, k) == "" 422 => k + ": can't be blank"
+}
+FAIL J.present(in, "tagList") && J.path(in, "tagList") == nil 422 "tagList: must be an array"
+a.Title = J.str(in, "title", a.Title)
+a.Description = J.str(in, "description", a.Description)
+a.Body = J.str(in, "body", a.Body)
+a.Tags = ? J.present(in, "tagList") => J.strs(in, "tagList") | _ => a.Tags
+a.Updated = now()
+saveArticle(a)
+R J.obj("article", articleMap(a, viewer(ctx), true))
+}
+
+F deleteArticle(ctx:ReqCtx)->?any{
+a := findArticle(ctx.Params["slug"])!
+FAIL a.AuthorId != viewer(ctx) 403 "article: forbidden"
+articles = slices.DeleteFunc(articles, func(x Article) bool {
+R x.Id == a.Id
+})
+comments = slices.DeleteFunc(comments, func(c Comment) bool {
+R c.ArticleId == a.Id
+})
+R nil
+}
+
+F setFavorite(ctx:ReqCtx,on:b)->?any{
+a := findArticle(ctx.Params["slug"])!
+v := viewer(ctx)
+a.Favs = slices.DeleteFunc(slices.Clone(a.Favs), func(x int) bool {
+R x == v
+})
+a.Favs = ? on => append(a.Favs, v) | _ => a.Favs
+saveArticle(a)
+R J.obj("article", articleMap(a, v, true))
+}
+
+F favorite(ctx:ReqCtx)->?any{
+R setFavorite(ctx, true)
+}
+
+F unfavorite(ctx:ReqCtx)->?any{
+R setFavorite(ctx, false)
+}
+
+F addComment(ctx:ReqCtx)->?any{
+a := findArticle(ctx.Params["slug"])!
+body := required(J.sub(ctx.Body, "comment"), "body")!
+nextComment++
+t := now()
+c := Comment{Id: nextComment, ArticleId: a.Id, Body: body, AuthorId: viewer(ctx), Created: t, Updated: t}
+comments += c
+R J.obj("comment", commentMap(c, viewer(ctx)))
+}
+
+F listComments(ctx:ReqCtx)->?any{
+a := findArticle(ctx.Params["slug"])!
+v := viewer(ctx)
+out := comments | ?(.articleId == a.Id) | @(commentMap(., v))
+R J.obj("comments", out)
+}
+
+F deleteComment(ctx:ReqCtx)->?any{
+a := findArticle(ctx.Params["slug"])!
+id := strconv.Atoi(ctx.Params["id"]) ?? 0
+c := comments | ?(.id == id && .articleId == a.Id) | first
+FAIL c.Id == 0 404 "comment: not found"
+FAIL c.AuthorId != viewer(ctx) 403 "comment: forbidden"
+comments = slices.DeleteFunc(comments, func(x Comment) bool {
+R x.Id == id
+})
+R nil
+}
+
+F listTags(ctx:ReqCtx)->any{
+tags := []string{}
+for _, a := range articles {
+for _, t := range a.Tags {
+if !slices.Contains(tags, t) {
+tags += t
+}
+}
+}
+R J.obj("tags", tags)
+}
+
+F main(){
+secret := os.Getenv("JWT_SECRET") ?? "dev-secret"
+AUTH.setSecret(secret)
+port := os.Getenv("PORT") ?? "8107"
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+log.Fatal(http.ListenAndServe(":"+port, mux))
+}

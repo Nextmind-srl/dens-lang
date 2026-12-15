@@ -1,0 +1,8 @@
+M main
+
+F main(){
+port := ? os.Getenv("PORT") != "" => os.Getenv("PORT") | _ => "8100"
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+http.ListenAndServe(":" + port, mux)
+}

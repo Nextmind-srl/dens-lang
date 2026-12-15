@@ -1,0 +1,156 @@
+M eval
+I fmt,strings,time
+
+F zCode(err:error,code:s)->b{
+  R err != nil && strings.HasPrefix(err.Error(), code)
+}
+
+F zCreate(role:s,email:s,vat:i,lines:[]Line)->error{
+  _, err := createInvoice(role, email, vat, lines)
+  R err
+}
+
+F zEq(a:[]s,b:[]s)->b{
+  if len(a) != len(b) { return false }
+  for k := range a { if a[k] != b[k] { return false } }
+  R true
+}
+
+TEST hiddenInvoiceLedger{
+  L1 := []Line{{Sku: "A", Qty: 2, UnitCents: 1050}, {Sku: "B", Qty: 1, UnitCents: 999}}
+
+  reset()
+  id1, e1 := createInvoice("ACCOUNTANT", "anna@acme.it", 22, L1)
+  if e1 != nil || id1 != 1 { t.Fatalf("create 1: got %v err=%v", id1, e1) }
+  st1, es1 := invoiceStatus(1)
+  if es1 != nil || st1 != "DRAFT" { t.Fatalf("status 1: %v %v", st1, es1) }
+  tot1, et1 := invoiceTotal(1)
+  if et1 != nil || tot1 != 3781 { t.Fatalf("total 1: %v %v", tot1, et1) }
+  bal1, eb1 := invoiceBalance(1)
+  if eb1 != nil || bal1 != 3781 { t.Fatalf("balance 1: %v %v", bal1, eb1) }
+
+  if !zCode(zCreate("VIEWER", "x@y.com", 22, L1), "FORBIDDEN") { t.Fatalf("viewer create must be FORBIDDEN") }
+  if !zCode(zCreate("ROOT", "x@y.com", 22, L1), "FORBIDDEN") { t.Fatalf("unknown role must be FORBIDDEN") }
+  if !zCode(zCreate("VIEWER", "bad", 99, nil), "FORBIDDEN") { t.Fatalf("role must be checked before validation") }
+
+  for _, em := range []string{"bad-email", "a@b", "a@.com", "a@b.", "@b.com", "a@@b.com", "a b@c.com"} { if !zCode(zCreate("ADMIN", em, 22, L1), "VALIDATION") { t.Fatalf("email %q must be VALIDATION", em) } }
+  if !zCode(zCreate("ADMIN", "x@y.com", 31, L1), "VALIDATION") { t.Fatalf("vat 31") }
+  if !zCode(zCreate("ADMIN", "x@y.com", -1, L1), "VALIDATION") { t.Fatalf("vat -1") }
+  if !zCode(zCreate("ADMIN", "x@y.com", 22, []Line{}), "VALIDATION") { t.Fatalf("no lines") }
+  if !zCode(zCreate("ADMIN", "x@y.com", 22, []Line{{Sku: "A", Qty: 0, UnitCents: 100}}), "VALIDATION") { t.Fatalf("qty 0") }
+  if !zCode(zCreate("ADMIN", "x@y.com", 22, []Line{{Sku: "A", Qty: 10001, UnitCents: 100}}), "VALIDATION") { t.Fatalf("qty 10001") }
+  if !zCode(zCreate("ADMIN", "x@y.com", 22, []Line{{Sku: "A", Qty: 1, UnitCents: 0}}), "VALIDATION") { t.Fatalf("unit 0") }
+  if !zCode(zCreate("ADMIN", "x@y.com", 22, []Line{{Sku: "A", Qty: 1, UnitCents: 10000001}}), "VALIDATION") { t.Fatalf("unit too big") }
+  if !zCode(zCreate("ADMIN", "x@y.com", 22, []Line{{Sku: "", Qty: 1, UnitCents: 100}}), "VALIDATION") { t.Fatalf("empty sku") }
+  many := make([]Line, 51)
+  for k := range many { many[k] = Line{Sku: "A", Qty: 1, UnitCents: 1} }
+  if !zCode(zCreate("ADMIN", "x@y.com", 22, many), "VALIDATION") { t.Fatalf("51 lines") }
+
+  id2, e2 := createInvoice("ADMIN", "b@c.org", 0, []Line{{Sku: "X", Qty: 3, UnitCents: 100}})
+  if e2 != nil || id2 != 2 { t.Fatalf("failed creates must not consume ids: got %v err=%v", id2, e2) }
+  tot2, et2 := invoiceTotal(2)
+  if et2 != nil || tot2 != 300 { t.Fatalf("total 2: %v %v", tot2, et2) }
+
+  if !zCode(pay("ACCOUNTANT", 1, 100), "CONFLICT") { t.Fatalf("pay draft must be CONFLICT") }
+  if !zCode(issue("VIEWER", 1), "FORBIDDEN") { t.Fatalf("viewer issue") }
+  if !zCode(issue("ADMIN", 99), "NOT_FOUND") { t.Fatalf("issue unknown") }
+  if !zCode(issue("VIEWER", 99), "FORBIDDEN") { t.Fatalf("role before existence") }
+  if err := issue("ACCOUNTANT", 1); err != nil { t.Fatalf("issue 1: %v", err) }
+  sIss, eIss := invoiceStatus(1)
+  if eIss != nil || sIss != "ISSUED" { t.Fatalf("status issued: %v %v", sIss, eIss) }
+  if !zCode(issue("ADMIN", 1), "CONFLICT") { t.Fatalf("double issue") }
+
+  if !zCode(pay("ACCOUNTANT", 1, 0), "VALIDATION") { t.Fatalf("pay 0") }
+  if !zCode(pay("ACCOUNTANT", 1, -5), "VALIDATION") { t.Fatalf("pay negative") }
+  if !zCode(pay("ACCOUNTANT", 99, -5), "NOT_FOUND") { t.Fatalf("existence before validation") }
+  if !zCode(pay("ACCOUNTANT", 1, 5000), "CONFLICT") { t.Fatalf("overpay") }
+  bOv, eOv := invoiceBalance(1)
+  if eOv != nil || bOv != 3781 { t.Fatalf("balance unchanged after overpay: %v %v", bOv, eOv) }
+  if err := pay("ACCOUNTANT", 1, 1000); err != nil { t.Fatalf("partial pay: %v", err) }
+  sPp, ePp := invoiceStatus(1)
+  if ePp != nil || sPp != "PARTIALLY_PAID" { t.Fatalf("partially paid: %v %v", sPp, ePp) }
+  bPp, eBp := invoiceBalance(1)
+  if eBp != nil || bPp != 2781 { t.Fatalf("balance after partial: %v %v", bPp, eBp) }
+  if !zCode(voidInvoice("ADMIN", 1), "CONFLICT") { t.Fatalf("void partially paid") }
+  if err := pay("ADMIN", 1, 2781); err != nil { t.Fatalf("final pay: %v", err) }
+  sPd, ePd := invoiceStatus(1)
+  if ePd != nil || sPd != "PAID" { t.Fatalf("paid: %v %v", sPd, ePd) }
+  bPd, eBd := invoiceBalance(1)
+  if eBd != nil || bPd != 0 { t.Fatalf("balance 0: %v %v", bPd, eBd) }
+  if !zCode(pay("ADMIN", 1, 1), "CONFLICT") { t.Fatalf("pay paid") }
+
+  if !zCode(voidInvoice("ACCOUNTANT", 2), "FORBIDDEN") { t.Fatalf("accountant void") }
+  if err := voidInvoice("ADMIN", 2); err != nil { t.Fatalf("void 2: %v", err) }
+  sV, eV := invoiceStatus(2)
+  if eV != nil || sV != "VOID" { t.Fatalf("void status: %v %v", sV, eV) }
+  if !zCode(issue("ADMIN", 2), "CONFLICT") { t.Fatalf("issue void") }
+  if !zCode(voidInvoice("ADMIN", 2), "CONFLICT") { t.Fatalf("double void") }
+
+  id3, e3 := createInvoice("ADMIN", "c@d.net", 10, []Line{{Sku: "Y", Qty: 1, UnitCents: 1000}})
+  if e3 != nil || id3 != 3 { t.Fatalf("create 3: %v %v", id3, e3) }
+  tot3, et3 := invoiceTotal(3)
+  if et3 != nil || tot3 != 1100 { t.Fatalf("total 3: %v %v", tot3, et3) }
+  id4, e4 := createInvoice("ADMIN", "d@e.io", 5, []Line{{Sku: "Z", Qty: 1, UnitCents: 333}})
+  if e4 != nil || id4 != 4 { t.Fatalf("create 4: %v %v", id4, e4) }
+  tot4, et4 := invoiceTotal(4)
+  if et4 != nil || tot4 != 350 { t.Fatalf("total 4 (16.65 -> 17): %v %v", tot4, et4) }
+  id5, e5 := createInvoice("ADMIN", "e@f.io", 10, []Line{{Sku: "Q", Qty: 1, UnitCents: 5}})
+  if e5 != nil || id5 != 5 { t.Fatalf("create 5: %v %v", id5, e5) }
+  tot5, et5 := invoiceTotal(5)
+  if et5 != nil || tot5 != 6 { t.Fatalf("total 5 (0.5 -> 1): %v %v", tot5, et5) }
+  if err := issue("ADMIN", 3); err != nil { t.Fatalf("issue 3: %v", err) }
+  if err := issue("ADMIN", 4); err != nil { t.Fatalf("issue 4: %v", err) }
+
+  snapshot := auditLog()
+  if !zCode(payBatch("ACCOUNTANT", []PayItem{{InvoiceId: 3, AmountCents: 500}, {InvoiceId: 4, AmountCents: 350}, {InvoiceId: 3, AmountCents: 700}}), "CONFLICT") { t.Fatalf("batch overpay") }
+  if !zCode(payBatch("ACCOUNTANT", []PayItem{{InvoiceId: 3, AmountCents: 100}, {InvoiceId: 99, AmountCents: 1}}), "NOT_FOUND") { t.Fatalf("batch unknown") }
+  if !zCode(payBatch("ACCOUNTANT", []PayItem{{InvoiceId: 3, AmountCents: 100}, {InvoiceId: 4, AmountCents: 0}}), "VALIDATION") { t.Fatalf("batch zero") }
+  if !zCode(payBatch("ACCOUNTANT", []PayItem{{InvoiceId: 3, AmountCents: 100}, {InvoiceId: 5, AmountCents: 1}}), "CONFLICT") { t.Fatalf("batch draft") }
+  if !zCode(payBatch("VIEWER", []PayItem{{InvoiceId: 3, AmountCents: 100}}), "FORBIDDEN") { t.Fatalf("batch viewer") }
+  if !zCode(payBatch("ADMIN", []PayItem{}), "VALIDATION") { t.Fatalf("batch empty") }
+  bR3, eR3 := invoiceBalance(3)
+  if eR3 != nil || bR3 != 1100 { t.Fatalf("batch rollback 3: %v %v", bR3, eR3) }
+  bR4, eR4 := invoiceBalance(4)
+  if eR4 != nil || bR4 != 350 { t.Fatalf("batch rollback 4: %v %v", bR4, eR4) }
+  sR3, eS3 := invoiceStatus(3)
+  if eS3 != nil || sR3 != "ISSUED" { t.Fatalf("batch rollback status 3: %v %v", sR3, eS3) }
+  if !zEq(auditLog(), snapshot) { t.Fatalf("failed batches must not write audit entries: %v", auditLog()) }
+  if err := payBatch("ACCOUNTANT", []PayItem{{InvoiceId: 3, AmountCents: 500}, {InvoiceId: 4, AmountCents: 350}, {InvoiceId: 3, AmountCents: 600}}); err != nil { t.Fatalf("batch ok: %v", err) }
+  sB3, eB3 := invoiceStatus(3)
+  if eB3 != nil || sB3 != "PAID" { t.Fatalf("batch paid 3: %v %v", sB3, eB3) }
+  sB4, eB4 := invoiceStatus(4)
+  if eB4 != nil || sB4 != "PAID" { t.Fatalf("batch paid 4: %v %v", sB4, eB4) }
+
+  if _, err := invoiceStatus(42); !zCode(err, "NOT_FOUND") { t.Fatalf("status 42") }
+  if _, err := invoiceTotal(42); !zCode(err, "NOT_FOUND") { t.Fatalf("total 42") }
+  if _, err := invoiceBalance(42); !zCode(err, "NOT_FOUND") { t.Fatalf("balance 42") }
+
+  want := []string{"CREATE:1", "CREATE:2", "ISSUE:1", "PAY:1", "PAY:1", "VOID:2", "CREATE:3", "CREATE:4", "CREATE:5", "ISSUE:3", "ISSUE:4", "PAY:3", "PAY:4", "PAY:3"}
+  got := auditLog()
+  if !zEq(got, want) { t.Fatalf("audit: got %v", got) }
+  got[0] = "TAMPER"
+  if !zEq(auditLog(), want) { t.Fatalf("auditLog must return a copy") }
+
+  reset()
+  if len(auditLog()) != 0 { t.Fatalf("reset must clear audit") }
+  if _, err := invoiceStatus(1); !zCode(err, "NOT_FOUND") { t.Fatalf("reset clears invoices") }
+  idR, eR := createInvoice("ADMIN", "z@z.io", 0, []Line{{Sku: "A", Qty: 1, UnitCents: 1}})
+  if eR != nil || idR != 1 { t.Fatalf("reset restarts ids: %v %v", idR, eR) }
+
+  reset()
+  bl := []Line{{Sku: "A", Qty: 3, UnitCents: 1999}, {Sku: "B", Qty: 1, UnitCents: 45000}, {Sku: "C", Qty: 12, UnitCents: 250}}
+  t0 := time.Now()
+  for k := 0; k < 2000; k++ {
+    bi, be := createInvoice("ADMIN", "bench@acme.it", 22, bl)
+    if be != nil { t.Fatalf("bench create: %v", be) }
+    if err := issue("ACCOUNTANT", bi); err != nil { t.Fatalf("bench issue: %v", err) }
+    bt, _ := invoiceTotal(bi)
+    if err := pay("ACCOUNTANT", bi, bt/2); err != nil { t.Fatalf("bench pay: %v", err) }
+    bb, _ := invoiceBalance(bi)
+    if err := payBatch("ACCOUNTANT", []PayItem{{InvoiceId: bi, AmountCents: bb}}); err != nil { t.Fatalf("bench batch: %v", err) }
+  }
+  ms := float64(time.Since(t0).Microseconds()) / 1000.0
+  sEnd, eEnd := invoiceStatus(2000)
+  if eEnd != nil || sEnd != "PAID" || len(auditLog()) != 8000 { t.Fatalf("bench sanity") }
+  fmt.Printf("RUNTIME_MS=%.3f\n", ms)
+}

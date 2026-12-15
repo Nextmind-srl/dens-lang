@@ -1,0 +1,57 @@
+M main
+I net/http/httptest
+
+TEST helpers{
+slugify("Hello, World! Dens 0.8") == "hello-world-dens-0-8"
+slugify("  --  ") == ""
+reEmail.MatchString("a@b.co") == true
+reEmail.MatchString("not-an-email") == false
+strings.Join(uniq([]string{"a", "", "b", "a"}), ",") == "a,b"
+nullable("") == nil
+J.encode(errorBody(422, "email: is invalid")) == "{\"errors\":{\"email\":[\"is invalid\"]}}"
+J.encode(errorBody(401, "missing token")) == "{\"errors\":{\"token\":[\"is missing\"]}}"
+}
+
+TEST api{
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+call := func(method, path, body, tok string) (int, string) {
+req := httptest.NewRequest(method, path, strings.NewReader(body))
+if tok != "" { req.Header.Set("Authorization", "Token "+tok) }
+rec := httptest.NewRecorder()
+mux.ServeHTTP(rec, req)
+return rec.Code, rec.Body.String()
+}
+code, body := call("POST", "/api/users", "{\"user\":{\"username\":\"ann\",\"email\":\"ann@x.io\",\"password\":\"password123\"}}", "")
+code == 201
+tok := J.str(body, "user.token")
+code, _ = call("POST", "/api/users", "{\"user\":{\"username\":\"ann\",\"email\":\"o@x.io\",\"password\":\"password123\"}}", "")
+code == 409
+code, body = call("POST", "/api/users", "{\"user\":{\"username\":\"bob\",\"email\":\"bob@x.io\",\"password\":\"password123\"}}", "")
+bob := J.str(body, "user.token")
+code, body = call("POST", "/api/articles", "{\"article\":{\"title\":\"Hi There\",\"description\":\"d\",\"body\":\"b\",\"tagList\":[\"go\",\"go\",\"dens\"]}}", tok)
+code == 201
+J.str(body, "article.slug") == "hi-there"
+len(J.strs(body, "article.tagList")) == 2
+code, body = call("POST", "/api/articles", "{\"article\":{\"title\":\"Hi There\",\"description\":\"d\",\"body\":\"b\"}}", tok)
+J.str(body, "article.slug") != "hi-there"
+code, _ = call("DELETE", "/api/articles/hi-there", "", bob)
+code == 403
+code, body = call("POST", "/api/profiles/ann/follow", "", bob)
+J.bool(body, "profile.following") == true
+code, body = call("GET", "/api/articles/feed?limit=1", "", bob)
+J.int(body, "articlesCount") == 2
+len(J.path(body, "articles").([]any)) == 1
+code, body = call("POST", "/api/articles/hi-there/favorite", "", bob)
+J.int(body, "article.favoritesCount") == 1
+code, body = call("GET", "/api/articles?favorited=bob", "", "")
+J.int(body, "articlesCount") == 1
+code, body = call("PUT", "/api/articles/hi-there", "{\"article\":{\"title\":\"New Title\"}}", tok)
+J.str(body, "article.slug") == "new-title"
+code, _ = call("GET", "/api/articles/hi-there", "", "")
+code == 404
+code, body = call("GET", "/api/tags", "", "")
+strings.Join(J.strs(body, "tags"), ",") == "go,dens"
+code, _ = call("DELETE", "/api/articles/new-title", "", tok)
+code == 204
+}

@@ -1,0 +1,102 @@
+M main
+F listArticles(ctx:ReqCtx)->?any{
+tag := ctx.Query["tag"]
+author := ctx.Query["author"]
+fav := ctx.Query["favorited"]
+authorId := ? author == "" => 0 | _ => -1
+us := users | ?(.username == author)
+authorId = ? len(us) > 0 => us[0].Id
+favUser := users | ?(.username == fav)
+favUid := ? len(favUser) > 0 => favUser[0].Id | _ => -1
+favIds := favs | ?(.userId == favUid) | @(.articleId)
+all := articles | ?((tag == "" || slices.Contains(.tagList, tag)) && (author == "" || .authorId == authorId) && (fav == "" || slices.Contains(favIds, .id)))
+R pageOf(all, ctx)
+}
+
+F feed(ctx:ReqCtx)->?any{
+me := authUser(ctx)!
+ids := follows | ?(.follower == me.Id) | @(.followee)
+all := articles | ?(slices.Contains(ids, .authorId))
+R pageOf(all, ctx)
+}
+
+F createArticle(ctx:ReqCtx)->?any{
+me := authUser(ctx)!
+in := J.sub(ctx.Body, "article")
+title := J.str(in, "title")
+desc := J.str(in, "description")
+body := J.str(in, "body")
+FAIL strings.TrimSpace(title) == "" 422 "title: can't be blank"
+FAIL strings.TrimSpace(desc) == "" 422 "description: can't be blank"
+FAIL strings.TrimSpace(body) == "" 422 "body: can't be blank"
+ts := now()
+a := Article{Id: nextArticle, Slug: slugify(title) + "-" + strconv.Itoa(nextArticle), Title: title, Description: desc, Body: body, TagList: J.strs(in, "tagList"), CreatedAt: ts, UpdatedAt: ts, AuthorId: me.Id}
+nextArticle++
+articles += a
+R J.obj("article", articleObj(a, me.Id, true))
+}
+
+F getArticle(ctx:ReqCtx)->?any{
+a := findArticle(ctx.Params["slug"])!
+R J.obj("article", articleObj(a, optUser(ctx), true))
+}
+
+F updateArticle(ctx:ReqCtx)->?any{
+me := authUser(ctx)!
+a := findArticle(ctx.Params["slug"])!
+FAIL a.AuthorId != me.Id 403 "article: forbidden"
+in := J.sub(ctx.Body, "article")
+FAIL J.present(in, "tagList") && !J.has(in, "tagList") 422 "tagList: must be an array"
+FAIL J.present(in, "title") && strings.TrimSpace(J.str(in, "title")) == "" 422 "title: can't be blank"
+FAIL J.present(in, "description") && strings.TrimSpace(J.str(in, "description")) == "" 422 "description: can't be blank"
+FAIL J.present(in, "body") && strings.TrimSpace(J.str(in, "body")) == "" 422 "body: can't be blank"
+a.Title = J.str(in, "title", a.Title)
+a.Description = J.str(in, "description", a.Description)
+a.Body = J.str(in, "body", a.Body)
+a.TagList = ? J.has(in, "tagList") => J.strs(in, "tagList")
+a.UpdatedAt = now()
+for i := range articles {
+articles[i] = ? articles[i].Id == a.Id => a
+}
+R J.obj("article", articleObj(a, me.Id, true))
+}
+
+F deleteArticle(ctx:ReqCtx)->?any{
+me := authUser(ctx)!
+a := findArticle(ctx.Params["slug"])!
+FAIL a.AuthorId != me.Id 403 "article: forbidden"
+articlesKept := articles | ?(.id != a.Id)
+articles = articlesKept
+commentsKept := comments | ?(.articleId != a.Id)
+comments = commentsKept
+favsKept := favs | ?(.articleId != a.Id)
+favs = favsKept
+R nil
+}
+
+F favorite(ctx:ReqCtx)->?any{
+me := authUser(ctx)!
+a := findArticle(ctx.Params["slug"])!
+favs = ? len(favs | ?(.userId == me.Id && .articleId == a.Id)) == 0 => append(favs, Fav{UserId: me.Id, ArticleId: a.Id})
+R J.obj("article", articleObj(a, me.Id, true))
+}
+
+F unfavorite(ctx:ReqCtx)->?any{
+me := authUser(ctx)!
+a := findArticle(ctx.Params["slug"])!
+favsKept := favs | ?(!(.userId == me.Id && .articleId == a.Id))
+favs = favsKept
+R J.obj("article", articleObj(a, me.Id, true))
+}
+
+F listTags(ctx:ReqCtx)->?any{
+seen := map[string]bool{}
+tags := []string{}
+for _, a := range articles {
+for _, t := range a.TagList {
+tags = ? !seen[t] => append(tags, t)
+seen[t] = true
+}
+}
+R J.obj("tags", tags)
+}

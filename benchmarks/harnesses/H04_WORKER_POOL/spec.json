@@ -1,0 +1,14 @@
+{
+  "code": "H04_WORKER_POOL",
+  "title": "Concurrent Prime Counter (Bounded Workers)",
+  "category": "Concurrency / CPU-Bound Parallelism",
+  "description": "Count prime numbers across a slice of integer upper bounds using bounded concurrency, preserving exact output order.",
+  "common_rules": "Implement `countPrimesBatch(limits, workers)`:\n- Input: a list of integers `limits` (e.g. [10, 100, 1000]) and `workers` (int >= 1; if <= 0 treat as 1).\n- For each `n` in `limits`, compute how many prime numbers `p` satisfy `2 <= p <= n` (if n < 2, count is 0).\n- Execute the work across up to `workers` concurrent workers (goroutines/channels in Dens/Go, ThreadPoolExecutor in Python, ExecutorService in Java, Promise/async in TS) and return results in the EXACT same index order as `limits`.\n- IMPORTANT for Java: always shut down your ExecutorService before returning so the JVM exits cleanly!\nReturn ONLY production code. Do NOT write main() or any tests.",
+  "contracts": {
+    "dens": "Module MUST be `M eval`.\nDefine function: `F countPrimesBatch(limits:[]i,workers:i)->[]i`",
+    "go": "Package MUST be `package eval`.\nExport function: `func CountPrimesBatch(limits []int, workers int) []int`",
+    "python": "Define top-level function: `def count_primes_batch(limits: list[int], workers: int) -> list[int]:`",
+    "java": "Define public class `Solution` (no package) with static method:\n`public static int[] countPrimesBatch(int[] limits, int workers)`",
+    "typescript": "Export async OR sync function: `export async function countPrimesBatch(limits: number[], workers: number): Promise<number[]>` (returning `number[]` or `Promise<number[]>` is both accepted)."
+  }
+}

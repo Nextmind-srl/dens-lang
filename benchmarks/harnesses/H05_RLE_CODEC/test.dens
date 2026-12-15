@@ -1,0 +1,28 @@
+M eval
+I fmt,strings,time
+
+TEST hiddenRleCodec{
+  if s, err := rleEncode(""); err != nil || s != "" { t.Fatalf("empty enc") }
+  if s, err := rleDecode(""); err != nil || s != "" { t.Fatalf("empty dec") }
+  if s, err := rleEncode("AAABBC"); err != nil || s != "3A2B1C" { t.Fatalf("basic enc: %s %v", s, err) }
+  if s, err := rleDecode("3A2B1C"); err != nil || s != "AAABBC" { t.Fatalf("basic dec: %s %v", s, err) }
+  longA := strings.Repeat("A", 12) + "b"
+  if s, err := rleEncode(longA); err != nil || s != "12A1b" { t.Fatalf("multi enc: %s %v", s, err) }
+  if s, err := rleDecode("12A1b"); err != nil || s != longA { t.Fatalf("multi dec: %s %v", s, err) }
+  if _, err := rleEncode("AA3B"); err == nil { t.Fatalf("digit in encode must fail") }
+  for _, bad := range []string{"A3B", "3A12", "0A"} {
+    if _, err := rleDecode(bad); err == nil { t.Fatalf("bad decode %q must fail", bad) }
+  }
+
+  payload := strings.Repeat("AAAAABBBCCDDDDDDz", 20)
+  t0 := time.Now()
+  acc := 0
+  for i := 0; i < 5000; i++ {
+    enc, _ := rleEncode(payload)
+    dec, _ := rleDecode(enc)
+    acc += len(dec)
+  }
+  ms := float64(time.Since(t0).Microseconds()) / 1000.0
+  if acc != 5000*len(payload) { t.Fatalf("bench sanity") }
+  fmt.Printf("RUNTIME_MS=%.3f\n", ms)
+}

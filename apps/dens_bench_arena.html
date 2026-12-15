@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dens Bench Arena — Multi-Language LLM Benchmark</title>
+<style>
+  *{box-sizing:border-box} body{margin:0;background:#0b1220;color:#e2e8f0;font-family:'Segoe UI',system-ui,sans-serif}
+  header{background:#111827;border-bottom:1px solid #1f2937;padding:14px 24px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+  header h1{margin:0;font-size:19px;color:#38bdf8} .rt-bar{display:flex;gap:6px;flex-wrap:wrap}
+  .badge{padding:3px 9px;border-radius:99px;font-size:11.5px;font-weight:700;background:#1e293b;color:#94a3b8}
+  .b-ok{background:#065f46;color:#6ee7b7} .b-err{background:#7f1d1d;color:#fca5a5} .b-run{background:#1e3a8a;color:#93c5fd}
+  .wrap{max-width:1360px;margin:18px auto;padding:0 18px}
+  .tabs{display:flex;gap:8px;margin-bottom:16px}
+  .tab{padding:9px 16px;border-radius:9px;border:1px solid #334155;background:#111827;color:#e2e8f0;cursor:pointer;font-weight:700;font-size:13px}
+  .tab.active{background:#0284c7;border-color:#0284c7;color:#fff}
+  .panel{display:none} .panel.active{display:block}
+  .card{background:#111827;border:1px solid #1f2937;border-radius:12px;padding:18px;margin-bottom:16px}
+  .card h2{margin:0 0 12px;font-size:15.5px;color:#f8fafc;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px} .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+  @media(max-width:900px){.grid2,.grid3{grid-template-columns:1fr}}
+  input,select,textarea{width:100%;padding:8px 10px;border-radius:8px;border:1px solid #334155;background:#0b1220;color:#fff;font-size:12.5px}
+  label{display:block;font-size:11.5px;color:#94a3b8;font-weight:700;margin-bottom:4px}
+  button{background:#0284c7;color:#fff;border:none;border-radius:8px;padding:8px 14px;font-weight:700;cursor:pointer;font-size:12.5px}
+  .btn-ok{background:#059669} .btn-err{background:#dc2626} .btn-ghost{background:#1e293b;color:#e2e8f0} .btn-sm{padding:4px 9px;font-size:11.5px}
+  table{width:100%;border-collapse:collapse;font-size:12.2px} th,td{padding:8px;border-bottom:1px solid #1f2937;text-align:left}
+  .chk-list{display:flex;flex-direction:column;gap:6px;max-height:240px;overflow-y:auto;background:#0b1220;padding:10px;border-radius:8px;border:1px solid #1f2937}
+  .chk-item{display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer}
+  .chk-item input{width:auto}
+  #modalBg{display:none;position:fixed;inset:0;background:rgba(0,0,0,.7);align-items:center;justify-content:center;z-index:999}
+  .modal{background:#111827;border:1px solid #334155;border-radius:12px;padding:20px;width:780px;max-width:95vw;max-height:88vh;overflow-y:auto}
+  pre{background:#020617;border:1px solid #1f2937;border-radius:8px;padding:12px;overflow:auto;font-size:11.5px;color:#a5f3fc;max-height:280px}
+</style>
+</head>
+<body>
+<header>
+  <h1>⚡ Dens Bench Arena (.dens) — Multi-Language LLM Benchmark</h1>
+  <div id="rtBar" class="rt-bar">Rilevamento runtime...</div>
+</header>
+<div class="wrap">
+  <div class="tabs">
+    <button class="tab active" onclick="showTab(0,this)">1. Configurazione AI & Runtime</button>
+    <button class="tab" onclick="showTab(1,this)">2. Lancia Benchmark (8 Task)</button>
+    <button class="tab" onclick="showTab(2,this)">3. Risultati, Confronto & Export Paper</button>
+  </div>
+
+  <div id="p0" class="panel active">
+    <div class="grid2">
+      <div class="card">
+        <h2>Aggiungi / Modifica Modello Provider</h2>
+        <div class="grid2" style="gap:10px;margin-bottom:10px">
+          <div><label>Nome visualizzato</label><input id="mName" placeholder="es. Gemini 3.5 Flash-Lite"/></div>
+          <div><label>Tipo Provider</label><select id="mType"><option value="google_gemini">google_gemini</option><option value="openai_compat">openai_compat (OpenAI/OpenCode/Ollama)</option><option value="anthropic">anthropic</option></select></div>
+          <div><label>Base URL</label><input id="mUrl" placeholder="https://generativelanguage.googleapis.com"/></div>
+          <div><label>Model ID</label><input id="mId" placeholder="gemini-3.5-flash-lite"/></div>
+          <div><label>API Key (o ENV:GEMINI_API_KEY)</label><input id="mKey" type="password" placeholder="ENV:GEMINI_API_KEY oppure chiave diretta"/></div>
+          <div><label>Temperature (0.0 scientifico)</label><input id="mTemp" type="number" step="0.1" value="0.0"/></div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <button class="btn-ok" onclick="saveModel()">💾 Salva Modello</button>
+          <button class="btn-ghost" onclick="testConnForm()">🔌 Test Connessione</button>
+          <span id="connMsg" style="font-size:12px"></span>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Modelli Configurati <button class="btn-sm btn-ghost" onclick="loadAll()">↻</button></h2>
+        <table><thead><tr><th>Nome</th><th>Provider / Model</th><th>Key</th><th>Azioni</th></tr></thead><tbody id="modBody"></tbody></table>
+      </div>
+    </div>
+  </div>
+
+  <div id="p1" class="panel">
+    <div class="grid3">
+      <div class="card"><h2>Modelli da Testare</h2><div id="chkModels" class="chk-list"></div></div>
+      <div class="card"><h2>Task Identici (8 Precaricati)</h2><div id="chkTasks" class="chk-list"></div></div>
+      <div class="card">
+        <h2>Linguaggi & Impostazioni</h2>
+        <div id="chkLangs" class="chk-list">
+          <label class="chk-item"><input type="checkbox" value="dens_native"/> dens_native (Fine-Tuned / 0-Manual)</label>
+          <label class="chk-item"><input type="checkbox" value="dens_zero_shot" checked/> dens_zero_shot (Spec)</label>
+          <label class="chk-item"><input type="checkbox" value="dens_few_shot" checked/> dens_few_shot (Spec + 2 es.)</label>
+          <label class="chk-item"><input type="checkbox" value="go" checked/> go (go test)</label>
+          <label class="chk-item"><input type="checkbox" value="python" checked/> python (python / pytest)</label>
+          <label class="chk-item"><input type="checkbox" value="java" checked/> java (javac + java -ea)</label>
+          <label class="chk-item"><input type="checkbox" value="typescript" checked/> typescript (node strip-types)</label>
+        </div>
+        <div style="margin-top:10px;display:flex;gap:8px;align-items:center">
+          <label style="margin:0">Max Retries:</label>
+          <select id="maxRet" style="width:80px"><option value="1">1</option><option value="2">2</option><option value="3" selected>3</option></select>
+          <button class="btn-ok" style="flex:1" onclick="launchBatch()">🚀 Avvia Benchmark</button>
+        </div>
+        <div id="launchMsg" style="margin-top:8px;font-size:12px;color:#7dd3fc"></div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>
+        <span>Avanzamento & Controllo Coda per Modello</span>
+        <button class="btn-sm btn-ghost" onclick="retryFailed(0,0)">🔁 Rilancia Tutti i Falliti</button>
+      </h2>
+      <div id="modelProgList" style="display:grid;gap:10px"></div>
+    </div>
+    <div class="card">
+      <h2>Stato Live Batch (FSM RunState) <span id="liveProg" class="badge">In attesa</span></h2>
+      <table><thead><tr><th>ID</th><th>Modello</th><th>Task</th><th>Linguaggio</th><th>Stato FSM</th><th>Tentativi</th><th>Token Reali</th><th>Errore</th><th>Azioni</th></tr></thead><tbody id="liveBody"></tbody></table>
+    </div>
+  </div>
+
+  <div id="p2" class="panel">
+    <div class="card">
+      <h2>
+        <span>Matrice Comparativa & Export Paper</span>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <select id="batchFilter" style="width:200px" onchange="renderResults()"><option value="">Tutti i Batch</option></select>
+          <button class="btn-ok" onclick="exportFile('md')">📄 Export Markdown (Report + Break-Even)</button>
+          <button class="btn-ghost" onclick="exportFile('csv')">📊 Export CSV (Dati Grezzi)</button>
+        </div>
+      </h2>
+      <table><thead><tr><th>Modello</th><th>Linguaggio</th><th>Run</th><th>Pass@1</th><th>Pass@k</th><th>Avg Prompt</th><th>Avg Output</th><th>Avg Totali</th><th>Avg Latenza</th></tr></thead><tbody id="aggBody"></tbody></table>
+    </div>
+    <div class="card">
+      <h2>Dettaglio Singole Esecuzioni (clicca per ispezionare codice e stderr)</h2>
+      <table><thead><tr><th>Batch</th><th>Modello</th><th>Task</th><th>Linguaggio</th><th>Stato</th><th>Pass@1</th><th>Prompt/Out/Tot</th><th>Latenza</th><th>Categoria</th><th>Dettagli</th></tr></thead><tbody id="runsBody"></tbody></table>
+    </div>
+  </div>
+</div>
+<div id="modalBg" onclick="if(event.target===this)this.style.display='none'"><div class="modal"><h2 id="insTitle" style="margin-top:0">Dettaglio Run</h2><div id="insMeta" style="font-size:12px;color:#94a3b8;margin-bottom:8px"></div><b>Codice Generato:</b><pre id="insCode"></pre><b>Compiler / Sandbox Output (stderr):</b><pre id="insLog" style="color:#fca5a5"></pre><button class="btn-ghost" onclick="document.getElementById('modalBg').style.display='none'">Chiudi</button></div></div>
+<script>
+let MODELS=[], TASKS=[], RUNS=[], CUR_BATCH='';
+function showTab(idx,btn){document.querySelectorAll('.panel').forEach((p,i)=>p.classList.toggle('active',i===idx));document.querySelectorAll('.tab').forEach(b=>b.classList.remove('active'));btn.classList.add('active');if(idx===2)loadRuns();}
+async function loadAll(){
+  const [rt,ms,ts]=await Promise.all([fetch('/api/runtimes').then(r=>r.json()),fetch('/api/models').then(r=>r.json()),fetch('/api/tasks').then(r=>r.json())]);
+  document.getElementById('rtBar').innerHTML=(rt||[]).map(x=>'<span class="badge '+(x.available?'b-ok':'b-err')+'" title="'+x.version+'">'+(x.available?'✓ ':'✕ ')+x.name+'</span>').join('');
+  MODELS=ms||[]; TASKS=ts||[];
+  document.getElementById('modBody').innerHTML=MODELS.map(m=>'<tr><td><b>'+m.name+'</b></td><td><code>'+m.providerType+'</code><br><small>'+m.modelId+'</small></td><td><code>'+(m.apiKey||'—')+'</code></td><td><button class="btn-sm btn-ghost" onclick="testSaved('+m.id+')">Test</button> <button class="btn-sm btn-err" onclick="delModel('+m.id+')">✕</button></td></tr>').join('');
+  document.getElementById('chkModels').innerHTML=MODELS.map(m=>'<label class="chk-item"><input type="checkbox" value="'+m.id+'" '+(m.enabled?'checked':'')+'/> '+m.name+' ('+m.modelId+')</label>').join('');
+  document.getElementById('chkTasks').innerHTML=TASKS.map(t=>'<label class="chk-item"><input type="checkbox" value="'+t.code+'" checked/> <b>'+t.code+'</b> · '+t.title+' ['+t.difficulty+']</label>').join('');
+  await loadRuns();
+}
+async function saveModel(){
+  const body={name:document.getElementById('mName').value,providerType:document.getElementById('mType').value,baseUrl:document.getElementById('mUrl').value,modelId:document.getElementById('mId').value,apiKey:document.getElementById('mKey').value,temperature:Number(document.getElementById('mTemp').value)||0,enabled:true};
+  const r=await fetch('/api/models/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const j=await r.json(); document.getElementById('connMsg').textContent=r.ok?'✅ Salvato!':('❌ '+(j.error||''));
+  if(r.ok) loadAll();
+}
+async function delModel(id){await fetch('/api/models/delete?id='+id,{method:'DELETE'}); loadAll();}
+async function testConnForm(){
+  document.getElementById('connMsg').textContent='⏳ Test in corso...';
+  const body={name:document.getElementById('mName').value||'Test',providerType:document.getElementById('mType').value,baseUrl:document.getElementById('mUrl').value,modelId:document.getElementById('mId').value,apiKey:document.getElementById('mKey').value};
+  const r=await fetch('/api/models/test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const j=await r.json(); document.getElementById('connMsg').textContent=j.ok?('✅ OK ('+j.latencyMs+'ms)'):('❌ '+(j.error||'Errore'));
+}
+async function testSaved(id){
+  document.getElementById('connMsg').textContent='⏳ Test modello #'+id+'...';
+  const m=MODELS.find(x=>x.id===id); if(!m) return;
+  const r=await fetch('/api/models/test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:m.id,name:m.name,providerType:m.providerType,baseUrl:m.baseUrl,modelId:m.modelId,apiKey:''})});
+  const j=await r.json(); document.getElementById('connMsg').textContent=j.ok?('✅ '+m.name+' OK ('+j.latencyMs+'ms)'):('❌ '+m.name+': '+(j.error||''));
+}
+async function launchBatch(){
+  const modelIds=[...document.querySelectorAll('#chkModels input:checked')].map(x=>Number(x.value));
+  const taskCodes=[...document.querySelectorAll('#chkTasks input:checked')].map(x=>x.value);
+  const modes=[...document.querySelectorAll('#chkLangs input:checked')].map(x=>x.value);
+  const maxRetries=Number(document.getElementById('maxRet').value)||3;
+  const r=await fetch('/api/bench/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({modelIds,taskCodes,modes,maxRetries})});
+  const j=await r.json();
+  if(!r.ok){document.getElementById('launchMsg').textContent='❌ '+(j.error||'Errore'); return;}
+  CUR_BATCH=j.batchId;
+  document.getElementById('launchMsg').textContent='🚀 Batch '+j.batchId+' avviato ('+j.totalRuns+' esecuzioni)...';
+  loadRuns();
+}
+async function loadRuns(){
+  const [r, q]=await Promise.all([fetch('/api/runs'), fetch('/api/queue/state')]);
+  RUNS=(await r.json())||[];
+  const qState=(await q.json())||[];
+  const batches=[...new Set(RUNS.map(x=>x.batchId))];
+  const bf=document.getElementById('batchFilter'), prev=bf.value;
+  bf.innerHTML='<option value="">Tutti i Batch</option>'+batches.map(b=>'<option value="'+b+'">'+b+'</option>').join('');
+  if(prev&&batches.includes(prev)) bf.value=prev;
+  renderModelProg(qState); renderLive(); renderResults();
+}
+function renderModelProg(qState){
+  const el=document.getElementById('modelProgList');
+  if(!qState||!qState.length){el.innerHTML='<div style="color:#64748b;font-size:12px">Nessun run in archivio.</div>'; return;}
+  el.innerHTML=qState.map(m=>{
+    const done=m.passed+m.failed+m.skipped;
+    const pct=m.total?Math.round(done/m.total*100):0;
+    const pPct=m.total?(m.passed/m.total*100):0;
+    const fPct=m.total?(m.failed/m.total*100):0;
+    const sPct=m.total?(m.skipped/m.total*100):0;
+    const stLbl=m.active?'<span class="badge b-ok">▶ ATTIVO</span>':'<span class="badge b-run">⏸ IN PAUSA</span>';
+    const toggleBtn=m.active
+      ?'<button class="btn-sm btn-ghost" onclick="toggleModel('+m.modelId+',false)">⏸ Pausa</button>'
+      :'<button class="btn-sm btn-ok" onclick="toggleModel('+m.modelId+',true)">▶ Avvia / Riprendi</button>';
+    const retryBtn=m.failed>0?'<button class="btn-sm btn-err" onclick="retryFailed('+m.modelId+',0)">🔁 Rilancia '+m.failed+' Falliti</button>':'';
+    return '<div style="background:#0f172a;border:1px solid #334155;border-radius:8px;padding:10px">'
+      +'<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">'
+      +'<div><b>'+m.modelName+'</b> '+stLbl+' <small style="color:#94a3b8;margin-left:6px">'+done+'/'+m.total+' ('+pct+'%) · ✓ '+m.passed+' · ✕ '+m.failed+' · ⏭ '+m.skipped+' · ⏳ '+m.queued+(m.running?' · ⚙ '+m.running:'')+'</small></div>'
+      +'<div style="display:flex;gap:6px">'+toggleBtn+retryBtn+'</div></div>'
+      +'<div style="height:8px;background:#1e293b;border-radius:99px;overflow:hidden;display:flex;margin-top:8px">'
+      +'<div style="width:'+pPct+'%;background:#10b981"></div>'
+      +'<div style="width:'+fPct+'%;background:#ef4444"></div>'
+      +'<div style="width:'+sPct+'%;background:#64748b"></div>'
+      +'</div></div>';
+  }).join('');
+}
+async function toggleModel(modelId,active){
+  await fetch('/api/queue/toggle',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({modelId,active})});
+  loadRuns();
+}
+async function skipRun(runId){
+  await fetch('/api/bench/skip',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({runId})});
+  loadRuns();
+}
+async function retryFailed(modelId,runId){
+  const maxRetries=Number(document.getElementById('maxRet').value)||3;
+  const r=await fetch('/api/bench/retry_failed',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({batchId:'',modelId,runId,maxRetries})});
+  const j=await r.json();
+  document.getElementById('launchMsg').textContent='🔁 '+(j.message||'Rilanciato');
+  loadRuns();
+}
+function stBadge(st){return '<span class="badge '+(st==='Passed'?'b-ok':(st==='Failed'?'b-err':(st==='Skipped'?'':'b-run')))+'">'+st+'</span>';}
+function renderLive(){
+  const list=CUR_BATCH?RUNS.filter(x=>x.batchId===CUR_BATCH):RUNS.slice(0,60);
+  const done=list.filter(x=>x.status==='Passed'||x.status==='Failed'||x.status==='Skipped').length;
+  document.getElementById('liveProg').textContent=list.length?(done+'/'+list.length+' completati'):'In attesa';
+  document.getElementById('liveBody').innerHTML=list.map(r=>{
+    let act='<button class="btn-sm btn-ghost" onclick="inspectRun('+r.id+')">🔍</button>';
+    if(r.status==='Queued') act+=' <button class="btn-sm btn-ghost" onclick="skipRun('+r.id+')">⏭ Skip</button>';
+    if(r.status==='Failed') act+=' <button class="btn-sm btn-err" onclick="retryFailed(0,'+r.id+')">🔁 Rilancia</button>';
+    return '<tr><td>#'+r.id+'</td><td>'+r.modelName+'</td><td><b>'+r.taskCode+'</b></td><td><code>'+r.targetLang+'</code></td><td>'+stBadge(r.status)+'</td><td>'+r.attempts+'</td><td>'+r.promptTokens+'/'+r.completionTokens+'/'+r.totalTokens+'</td><td><code>'+r.errorCategory+'</code></td><td>'+act+'</td></tr>';
+  }).join('');
+}
+function renderResults(){
+  const bf=document.getElementById('batchFilter').value;
+  const list=bf?RUNS.filter(x=>x.batchId===bf):RUNS;
+  const map={};
+  for(const r of list){const k=r.modelName+'||'+r.targetLang; (map[k]=map[k]||[]).push(r);}
+  document.getElementById('aggBody').innerHTML=Object.entries(map).map(([k,arr])=>{
+    const [mn,lg]=k.split('||'), n=arr.length;
+    const p1=Math.round(arr.filter(x=>x.passAt1).length/n*100), pf=Math.round(arr.filter(x=>x.passFinal).length/n*100);
+    const ap=Math.round(arr.reduce((s,x)=>s+x.promptTokens,0)/n), ao=Math.round(arr.reduce((s,x)=>s+x.completionTokens,0)/n);
+    const at=Math.round(arr.reduce((s,x)=>s+x.totalTokens,0)/n), al=Math.round(arr.reduce((s,x)=>s+x.llmLatencyMs,0)/n);
+    return '<tr><td><b>'+mn+'</b></td><td><code>'+lg+'</code></td><td>'+n+'</td><td><b>'+p1+'%</b></td><td><b>'+pf+'%</b></td><td>'+ap+'</td><td><b>'+ao+'</b></td><td>'+at+'</td><td>'+al+' ms</td></tr>';
+  }).join('')||'<tr><td colspan="9" style="color:#64748b">Nessun dato ancora</td></tr>';
+  document.getElementById('runsBody').innerHTML=list.slice(0,120).map(r=>'<tr><td><small>'+r.batchId+'</small></td><td>'+r.modelName+'</td><td><b>'+r.taskCode+'</b></td><td><code>'+r.targetLang+'</code></td><td>'+stBadge(r.status)+'</td><td>'+(r.passAt1?'✓':'✕')+'</td><td>'+r.promptTokens+'/'+r.completionTokens+'/'+r.totalTokens+'</td><td>'+r.llmLatencyMs+'ms</td><td><code>'+r.errorCategory+'</code></td><td><button class="btn-sm btn-ghost" onclick="inspectRun('+r.id+')">🔍 Vedi</button></td></tr>').join('');
+}
+function inspectRun(id){
+  const r=RUNS.find(x=>x.id===id); if(!r) return;
+  document.getElementById('insTitle').textContent='Run #'+r.id+' — '+r.modelName+' · '+r.taskCode+' ('+r.targetLang+')';
+  document.getElementById('insMeta').textContent='Stato: '+r.status+' | Tentativi: '+r.attempts+' | Token P/C/Out/Tot: '+r.promptTokens+'/'+r.cachedTokens+'/'+r.completionTokens+'/'+r.totalTokens+' | Errore: '+r.errorCategory;
+  document.getElementById('insCode').textContent=r.generatedCode||'(vuoto)';
+  document.getElementById('insLog').textContent=r.errorLog||'(nessun errore)';
+  document.getElementById('modalBg').style.display='flex';
+}
+function exportFile(fmt){const b=document.getElementById('batchFilter').value; window.open('/api/bench/export/'+fmt+(b?('?batch_id='+encodeURIComponent(b)):''),'_blank');}
+loadAll(); setInterval(loadRuns, 2000);
+</script>
+</body>
+</html>

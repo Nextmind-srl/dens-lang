@@ -1,0 +1,34 @@
+M main
+
+F profileView(u:*User,viewer:i)->any{
+R J.obj("username", u.Username, "bio", nullable(u.Bio), "image", nullable(u.Image), "following", follows[pairKey(viewer, u.Id)])
+}
+
+F userView(u:*User)->any{
+tok := AUTH.sign(strconv.Itoa(u.Id), "user", "", secret)
+R J.obj("user", J.obj("email", u.Email, "token", tok, "username", u.Username, "bio", nullable(u.Bio), "image", nullable(u.Image)))
+}
+
+F articleSummary(a:*Article,viewer:i)->{s:any}{
+R map[string]any{
+"slug": a.Slug,
+"title": a.Title,
+"description": a.Description,
+"tagList": a.Tags,
+"createdAt": a.CreatedAt,
+"updatedAt": a.UpdatedAt,
+"favorited": favs[pairKey(viewer, a.Id)],
+"favoritesCount": favCount(a),
+"author": profileView(userById(a.AuthorId), viewer),
+}
+}
+
+F articleFull(a:*Article,viewer:i)->any{
+m := articleSummary(a, viewer)
+m["body"] = a.Body
+R J.obj("article", m)
+}
+
+F commentView(c:*Comment,viewer:i)->any{
+R J.obj("id", c.Id, "createdAt", c.CreatedAt, "updatedAt", c.UpdatedAt, "body", c.Body, "author", profileView(userById(c.AuthorId), viewer))
+}

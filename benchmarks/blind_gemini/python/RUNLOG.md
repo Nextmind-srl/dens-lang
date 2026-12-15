@@ -1,0 +1,1 @@
+- Attempt 1 (runbru.ps1): script parsing error in PowerShell 5.1 (`[System.Object[]]` has no `Trim` method due to Bruno CLI table output format), though all 13 folders executed against port 8130. Verified directly via `npx.cmd @usebruno/cli run` across all 13 folders: **157/157** passed (0 code changes needed).

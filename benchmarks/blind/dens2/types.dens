@@ -1,0 +1,55 @@
+M main
+T User(id:i,username:s,email:s,password:s,bio:s,image:s)
+T Article(id:i,slug:s,title:s,description:s,body:s,tagList:[]s,createdAt:s,updatedAt:s,authorId:i)
+T Comment(id:i,articleId:i,authorId:i,body:s,createdAt:s,updatedAt:s)
+T Follow(follower:i,followee:i)
+T Fav(userId:i,articleId:i)
+VAR users:[]User
+VAR articles:[]Article
+VAR comments:[]Comment
+VAR follows:[]Follow
+VAR favs:[]Fav
+VAR nextUser:i=1
+VAR nextArticle:i=1
+VAR nextComment:i=1
+VAR secret:s
+VAR emailRe:*regexp.Regexp=regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
+
+HTTP * [lock]
+HTTP P /api/users register [status=201]
+HTTP P /api/users/login login
+HTTP G /api/user currentUser
+HTTP U /api/user updateUser
+HTTP G /api/profiles/:username getProfile
+HTTP P /api/profiles/:username/follow follow
+HTTP D /api/profiles/:username/follow unfollow
+HTTP G /api/articles listArticles
+HTTP G /api/articles/feed feed
+HTTP P /api/articles createArticle [status=201]
+HTTP G /api/articles/:slug getArticle
+HTTP U /api/articles/:slug updateArticle
+HTTP D /api/articles/:slug deleteArticle [status=204]
+HTTP P /api/articles/:slug/favorite favorite
+HTTP D /api/articles/:slug/favorite unfavorite
+HTTP P /api/articles/:slug/comments addComment [status=201]
+HTTP G /api/articles/:slug/comments listComments
+HTTP D /api/articles/:slug/comments/:id deleteComment [status=204]
+HTTP G /api/tags listTags
+
+F init(){
+HTTPErrorBody = errBody
+secret = os.Getenv("JWT_SECRET") ?? "realworld-secret"
+AUTH.setSecret(secret)
+}
+
+F errBody(status:i,msg:s)->any{
+field, text, found := strings.Cut(msg, ": ")
+R ? found => J.obj("errors", map[string][]string{field: {text}}) | _ => J.obj("errors", map[string][]string{"body": {msg}})
+}
+
+F main(){
+port := os.Getenv("PORT") ?? "8100"
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+log.Fatal(http.ListenAndServe(":" + port, mux))
+}

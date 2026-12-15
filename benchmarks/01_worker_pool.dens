@@ -1,0 +1,19 @@
+M workerpool
+I context,errors,strings
+T FetchJob(url:s[len>4],priority:i[1..10])
+F mockFetch(ctx:context.Context,u:s)->?s[net]{
+if ctx.Err() != nil { return "", ctx.Err() }
+if strings.Contains(u, "fail") { return "", errors.New("upstream 503") }
+R "OK:" + u
+}
+F fetchAll(urls:[]s)->?[]s[net,conc]{
+R par(8) urls | retry(3,10ms) timeout(2s) mockFetch!
+}
+TEST workerpool{
+FetchJob{Url:"https://dens.dev",Priority:5}.Validate()!ok
+FetchJob{Url:"http",Priority:99}.Validate()!err
+res, err := fetchAll([]string{"https://a.dev","https://b.dev","https://c.dev","https://d.dev"})
+if err != nil || len(res) != 4 || res[0] != "OK:https://a.dev" { t.Fatalf("unexpected: %v %v", res, err) }
+_, err2 := fetchAll([]string{"https://a.dev","https://fail.dev"})
+if err2 == nil { t.Fatalf("expected error on failing url") }
+}
