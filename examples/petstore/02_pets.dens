@@ -1,0 +1,139 @@
+M main
+
+HTTP * [lock]
+HTTP P /pet addPet [auth=*]
+HTTP U /pet updatePet [auth=*]
+HTTP G /pet/findByStatus findByStatus [auth=*]
+HTTP G /pet/findByTags findByTags [auth=*]
+HTTP P /pet/findByStatus notAllowed
+HTTP D /pet/findByStatus notAllowed
+HTTP P /pet/findByTags notAllowed
+HTTP D /pet/findByTags notAllowed
+HTTP OPTIONS /pet/findByStatus optionsGet [status=204]
+HTTP OPTIONS /pet/findByTags optionsGet [status=204]
+HTTP G /pet/:petId getPet [auth=*]
+HTTP P /pet/:petId updatePetForm [auth=*]
+HTTP D /pet/:petId deletePet [auth=*]
+HTTP P /pet/:petId/uploadImage uploadImage [auth=*]
+HTTP G /store/inventory inventory [auth=*]
+
+// OPTIONS on the two literal paths: the router would also advertise the methods of /pet/:petId
+F optionsGet(ctx:ReqCtx)->any{
+ctx.Out["Allow"] = "GET, HEAD"
+R nil
+}
+
+// POST and DELETE on /pet/findByStatus would otherwise match the /pet/:petId routes
+F notAllowed(ctx:ReqCtx)->?any{
+ctx.Out["Allow"] = "GET, HEAD"
+FAIL len(ctx.Body) >= 0 405 "method not allowed"
+R nil
+}
+
+F petTaken(id:i64)->b{
+_, ok := pets[id]
+R ok
+}
+
+F addPet(ctx:ReqCtx)->?any{
+FAIL strings.TrimSpace(ctx.Body) == "" 400 "body: required"
+m := parseObj(ctx.Body)!
+checkPet(m)!
+id := pickId(m, &petSeq, petTaken)
+pets[id] = m
+R m
+}
+
+F updatePet(ctx:ReqCtx)->?any{
+FAIL strings.TrimSpace(ctx.Body) == "" 400 "body: required"
+m := parseObj(ctx.Body)!
+checkPet(m)!
+n, hasId := m["id"].(json.Number)
+FAIL !hasId 404 "pet: not found"
+id, _ := n.Int64()
+FAIL !petTaken(id) 404 "pet: not found"
+pets[id] = m
+R m
+}
+
+F sortedPets()->[]any{
+out := []any{}
+for _, id := range slices.Sorted(maps.Keys(pets)) {
+out += pets[id]
+}
+R out
+}
+
+F findByStatus(ctx:ReqCtx)->?any{
+st := ctx.Query["status"]
+FAIL !slices.Contains(petStatuses, st) 400 "status: must be available, pending or sold"
+out := []any{}
+for _, p := range sortedPets() {
+out = ? p.(map[string]any)["status"] == st => append(out, p)
+}
+R out
+}
+
+F hasTag(p:any,wanted:[]s)->b{
+list, _ := p.(map[string]any)["tags"].([]any)
+for _, t := range list {
+name, _ := t.(map[string]any)["name"].(string)
+R slices.Contains(wanted, name) => true
+}
+R false
+}
+
+F findByTags(ctx:ReqCtx)->?any{
+// ?tags=a&tags=b and ?tags=a,b are both accepted
+wanted := []string{}
+for _, v := range ctx.QueryAll["tags"] {
+wanted = append(wanted, strings.Split(v, ",")...)
+}
+out := []any{}
+for _, p := range sortedPets() {
+out = ? hasTag(p, wanted) => append(out, p)
+}
+R out
+}
+
+F getPet(ctx:ReqCtx)->?any{
+id := idParam(ctx, "petId")!
+p, ok := pets[id]
+FAIL !ok 404 "pet: not found"
+R p
+}
+
+// name / status arrive as query parameters; a status outside the Pet enum is ignored (the spec types the parameter as a free string but Pet.status is an enum)
+F updatePetForm(ctx:ReqCtx)->?any{
+id := idParam(ctx, "petId")!
+p, ok := pets[id]
+FAIL !ok 404 "pet: not found"
+name, st := ctx.Query["name"], ctx.Query["status"]
+if name != "" { p["name"] = name }
+if slices.Contains(petStatuses, st) { p["status"] = st }
+R p
+}
+
+F deletePet(ctx:ReqCtx)->?any{
+id := idParam(ctx, "petId")!
+FAIL !petTaken(id) 404 "pet: not found"
+delete(pets, id)
+R nil
+}
+
+F uploadImage(ctx:ReqCtx)->?any{
+id := idParam(ctx, "petId")!
+FAIL !petTaken(id) 404 "pet: not found"
+msg := fmt.Sprintf("additionalMetadata: %s\nFile uploaded, %d bytes", ctx.Query["additionalMetadata"], len(ctx.Body))
+R J.obj("code", 200, "type", "unknown", "message", msg)
+}
+
+// number of pets per status
+F inventory(ctx:ReqCtx)->any{
+out := map[string]int{}
+for _, p := range pets {
+st, ok := p["status"].(string)
+out[st] = ? ok => out[st] + 1 | _ => out[st]
+}
+R out
+}

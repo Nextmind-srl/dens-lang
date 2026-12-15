@@ -549,9 +549,17 @@ type ReqCtx struct {
 	Role     string
 	TenantId string
 	Params   map[string]string
-	Query    map[string]string
+	Query    map[string]string   // first value of each query parameter
+	QueryAll map[string][]string // every value of each query parameter (?tags=a&tags=b)
 	Headers  map[string]string
-	Body     string // raw request body (use J.str/J.has/J.present on it)
+	Out      map[string]string // response headers: ctx.Out["Allow"] = "GET" (sent with the success and the error response)
+	Body     string            // raw request body (use J.str/J.has/J.present on it)
+}
+
+func _setOutHeaders(w http.ResponseWriter, h map[string]string) {
+	for k, v := range h {
+		w.Header().Set(k, v)
+	}
 }
 
 type HTTPError struct {

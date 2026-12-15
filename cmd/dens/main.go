@@ -371,7 +371,12 @@ func buildAndTest(fp, customOut string) (*buildMetrics, error) {
 		return nil, fmt.Errorf("%s", formatDensDiagnostics(err.Error(), raw, fp))
 	}
 
-	baseName := strings.TrimSuffix(filepath.Base(filepath.Clean(fp)), ".dens")
+	// "dens build ." must name the build after the folder, not after "."
+	absFp := fp
+	if abs, err := filepath.Abs(fp); err == nil {
+		absFp = abs
+	}
+	baseName := strings.TrimSuffix(filepath.Base(absFp), ".dens")
 	buildDir := filepath.Join(".dens_build", baseName)
 	_ = os.RemoveAll(buildDir)
 	_ = os.MkdirAll(buildDir, 0755)

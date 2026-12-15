@@ -1,0 +1,117 @@
+Schemathesis v4.36.1
+━━━━━━━━━━━━━━━━━━━━
+
+ ✅  Loaded specification from petstore_json.yaml (in 0.20s)
+
+     Base URL:         http://localhost:8080
+     Specification:    Open API 3.0.4
+     Operations:       19 selected / 19 total
+
+ ✅  API capabilities:
+
+     Supports NULL byte in headers:                            ✘
+     Accepts backslash and control characters in URL paths:    ✓
+
+ ✅  Examples (in 0.12s)
+
+     ✅  7 passed  ⏭  12 skipped
+
+ ❌  Coverage (in 1.29s)
+
+     ✅ 17 passed  ❌ 2 failed
+
+ ✅  Fuzzing (in 3.04s)
+
+     ✅ 19 passed
+
+ ❌  Stateful (in 7.17s)
+
+     Scenarios:    295
+     API Links:    43 covered / 62 selected / 62 total (62 inferred)
+
+     ✅ 294 passed  ❌ 1 failed
+
+=================================== FAILURES ===================================
+____________________________ POST /pet/findByStatus ____________________________
+1. Test Case ID: im8RbB
+
+- ST204 Wrong response to undeclared method
+
+    POST returned 405 without required `Allow` header
+
+    Add `Allow` header listing supported methods (required by RFC 9110)
+
+[405] Method Not Allowed:
+
+    `{"code":405,"message":"method not allowed","type":"error"}`
+
+Reproduce with:
+
+    curl -X POST -H 'Authorization: [Filtered]' 'http://localhost:8080/pet/findByStatus?status=available'
+
+    st replay im8RbB
+
+_____________________________ POST /pet/findByTags _____________________________
+1. Test Case ID: EugJ3R
+
+- ST204 Wrong response to undeclared method
+
+    POST returned 405 without required `Allow` header
+
+    Add `Allow` header listing supported methods (required by RFC 9110)
+
+[405] Method Not Allowed:
+
+    `{"code":405,"message":"method not allowed","type":"error"}`
+
+Reproduce with:
+
+    curl -X POST -H 'Authorization: [Filtered]' 'http://localhost:8080/pet/findByTags?tags='
+
+    st replay EugJ3R
+
+________________________________ Stateful tests ________________________________
+1. Test Case ID: VW3Ydh
+
+- ST302 Created resource not found
+
+    The API returned `404 Not Found` for a resource that was just created.
+
+    Created with      : `POST /user`
+    Not available with: `GET /user/{username}`
+
+[404] Not Found:
+
+    `404 page not found`
+
+Reproduce with:
+
+    curl -X POST -H 'Authorization: [Filtered]' -H 'Content-Type: application/json' -d '{"\u00c4\ud967\ude73\ud96c\ude55)\ud939\udeb7\u00f6\ud9c4\udf4c\u00cb": {"\u00a4\ud8d5\udda0": false}, "\ue934\u009b\u00e9\u0091e\u0095": [true], "\u0081m": {"\u0098\u00b7|\udbeb\udd5f\u00c8lh+\u00f8_": [null, "None"], "\ud9e1\udd96\u0081\u00148\u00f9`l": -293, "\u001b\u00a2\ud953\udcdc": [null]}, "\u00bd\u00d9\udb66\ude6e\u00be\ud867\ude25_M\u001d\ud951\udfbd\udabf\udff5\u00cb\u00d5\udafd\udc25\u00c5d\uda52\udee9\u00d2\f\u0013B": [], "\u00f6b": {}, "id": 2005499, "username": ""}' http://localhost:8080/user
+    curl -X GET -H 'Authorization: [Filtered]' http://localhost:8080/user/
+
+    st replay VW3Ydh
+
+=================================== SUMMARY ====================================
+
+API Operations:
+  Selected: 19/19
+  Tested: 19
+
+Test Phases:
+  ✅ Examples
+  ❌ Coverage
+  ✅ Fuzzing
+  ❌ Stateful
+
+Failures:
+  ❌ ST302 Created resource not found: 1
+  ❌ ST204 Wrong response to undeclared method: 2
+
+For more information, run `st explain <code>` for ST204, ST302.
+
+Test cases:
+  2804 generated, 3 found 3 unique failures
+
+Seed: 258152321847032041900105111749690840909
+
+============================= 3 failures in 11.66s =============================

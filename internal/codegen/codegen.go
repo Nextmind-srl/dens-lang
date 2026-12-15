@@ -553,7 +553,7 @@ func Generate(f *parser.File) (*Output, error) {
 				} else {
 					fmt.Fprintf(&body, "\t\tif _ac, _ae := AuthResolver(r); _ae == nil {\n\t\t\t_ctx = _ac\n\t\t}\n")
 				}
-				fmt.Fprintf(&body, "\t\t_ctx.Params = map[string]string{}\n\t\t_ctx.Query = map[string]string{}\n\t\t_ctx.Headers = map[string]string{}\n")
+				fmt.Fprintf(&body, "\t\t_ctx.Params = map[string]string{}\n\t\t_ctx.Query = map[string]string{}\n\t\t_ctx.Headers = map[string]string{}\n\t\t_ctx.Out = map[string]string{}\n\t\t_ctx.QueryAll = map[string][]string(r.URL.Query())\n")
 				for _, pn := range pathParams {
 					fmt.Fprintf(&body, "\t\t_ctx.Params[%q] = r.PathValue(%q)\n", pn, pn)
 				}
@@ -565,12 +565,18 @@ func Generate(f *parser.File) (*Output, error) {
 			}
 
 			writeErr := func(statusExpr, msgExpr string) {
+				if needCtx {
+					fmt.Fprintf(&body, "\t\t\t_setOutHeaders(w, _ctx.Out)\n")
+				}
 				if hr.AuditAction != "" {
 					fmt.Fprintf(&body, "\t\t\tAuditHook(_ctx, %q, r.Method, r.URL.Path, %s, %s)\n", hr.AuditAction, statusExpr, msgExpr)
 				}
 				fmt.Fprintf(&body, "\t\t\tw.WriteHeader(%s)\n\t\t\t_ = json.NewEncoder(w).Encode(HTTPErrorBody(%s, %s))\n\t\t\treturn\n", statusExpr, statusExpr, msgExpr)
 			}
 			writeResp := func() {
+				if needCtx {
+					fmt.Fprintf(&body, "\t\t_setOutHeaders(w, _ctx.Out)\n")
+				}
 				if hr.AuditAction != "" {
 					fmt.Fprintf(&body, "\t\tAuditHook(_ctx, %q, r.Method, r.URL.Path, http.StatusOK, \"\")\n", hr.AuditAction)
 				}

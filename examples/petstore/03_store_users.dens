@@ -1,0 +1,114 @@
+M main
+
+HTTP P /store/order placeOrder
+HTTP G /store/order/:orderId getOrder
+HTTP D /store/order/:orderId deleteOrder
+HTTP P /user createUser
+HTTP P /user/createWithList createWithList
+HTTP G /user/login login
+HTTP G /user/logout logout
+HTTP G /user/:username getUser
+HTTP U /user/:username updateUser
+HTTP D /user/:username deleteUser
+
+
+F orderTaken(id:i64)->b {
+_, ok := orders[id]
+R ok
+}
+
+F placeOrder(ctx:ReqCtx)->?any{
+m := parseObj(ctx.Body)!
+checkOrder(m)!
+id := pickId(m, &orderSeq, orderTaken)
+orders[id] = m
+R m
+}
+
+F getOrder(ctx:ReqCtx)->?any{
+id := idParam(ctx, "orderId")!
+o, ok := orders[id]
+FAIL !ok 404 "order: not found"
+R o
+}
+
+F deleteOrder(ctx:ReqCtx)->?any{
+id := idParam(ctx, "orderId")!
+FAIL !orderTaken(id) 404 "order: not found"
+delete(orders, id)
+R nil
+}
+
+// stores a validated user under its username (the user id is not used as a key)
+F saveUser(m:{s:any})->?{
+checkUser(m)!
+name, _ := m["username"].(string)
+FAIL name == "" 422 "username: required"
+_, hasId := m["id"]
+m["id"] = ? hasId => m["id"] | _ => json.Number(strconv.FormatInt(nextUserId(), 10))
+users[name] = m
+R nil
+}
+
+F nextUserId()->i64{
+userSeq++
+R userSeq
+}
+
+F createUser(ctx:ReqCtx)->?any{
+m := parseObj(ctx.Body)!
+saveUser(m)!
+R m
+}
+
+F createWithList(ctx:ReqCtx)->?any{
+body := ? strings.TrimSpace(ctx.Body) == "" => "[]" | _ => ctx.Body
+v := parseAny(body)!
+list, ok := v.([]any)
+FAIL !ok 400 "body: must be an array of users"
+FAIL len(list) == 0 422 "body: at least one user"
+last := map[string]any{}
+for _, it := range list {
+m, isObj := it.(map[string]any)
+FAIL !isObj 422 "user: must be an object"
+saveUser(m)!
+last = m
+}
+R last
+}
+
+F login(ctx:ReqCtx)->?any{
+name := ctx.Query["username"]
+name = ? name == "" => "anonymous"
+R AUTH.sign(name, "USER", "", "")
+}
+
+F logout(ctx:ReqCtx)->any{
+R nil
+}
+
+F getUser(ctx:ReqCtx)->?any{
+u, ok := users[ctx.Params["username"]]
+FAIL !ok 404 "user: not found"
+R u
+}
+
+F updateUser(ctx:ReqCtx)->?any{
+name := ctx.Params["username"]
+_, ok := users[name]
+FAIL !ok 404 "user: not found"
+m := parseObj(ctx.Body)!
+checkUser(m)!
+FAIL m["username"] == nil || m["username"] == "" 422 "username: required"
+m["username"] = name
+users[name] = m
+R nil
+}
+
+F deleteUser(ctx:ReqCtx)->?any{
+name := ctx.Params["username"]
+_, ok := users[name]
+FAIL !ok 404 "user: not found"
+delete(users, name)
+R nil
+}

@@ -1,0 +1,149 @@
+M main
+// Swagger Petstore (OpenAPI 3.0, JSON subset) in Dens - in-memory state, every route serialized by [lock].
+// Bodies are kept as parsed JSON objects (numbers stay exact via json.Number), so every field the client sends is returned unchanged.
+
+VAR pets:map[int64]map[string]any=map[int64]map[string]any{}
+VAR orders:map[int64]map[string]any=map[int64]map[string]any{}
+VAR users:map[string]map[string]any=map[string]map[string]any{}
+VAR petSeq:int64
+VAR orderSeq:int64
+VAR userSeq:int64
+
+F init(){
+HTTPErrorBody = errBody
+AUTH.setSecret(os.Getenv("JWT_SECRET"))
+}
+
+// errors use the ApiResponse shape of the spec
+F errBody(status:i,msg:s)->any{
+R J.obj("code", status, "type", "error", "message", msg)
+}
+
+F parseAny(b:s)->?any{
+dec := json.NewDecoder(strings.NewReader(b))
+dec.UseNumber()
+var v any
+FAIL dec.Decode(&v) != nil 400 "body: invalid JSON"
+FAIL dec.More() 400 "body: trailing data"
+R v
+}
+
+// bodies the spec does not mark as required may be absent: an empty body is an empty object
+F parseObj(b:s)->?{s:any}{
+R strings.TrimSpace(b) == "" => map[string]any{}
+v := parseAny(b)!
+m, ok := v.(map[string]any)
+FAIL !ok 400 "body: must be an object"
+R m
+}
+
+F isInt(v:any,lo:i64,hi:i64)->b{
+n, ok := v.(json.Number)
+R !ok => false
+x, err := n.Int64()
+R err != nil => false
+R x >= lo && x <= hi
+}
+
+F isStr(v:any)->b{
+_, ok := v.(string)
+R ok
+}
+
+F isBool(v:any)->b{
+_, ok := v.(bool)
+R ok
+}
+
+F isEnum(v:any,opts:[]s)->b{
+x, ok := v.(string)
+R ok && slices.Contains(opts, x)
+}
+
+// shapeOK: v is an object whose listed keys, when present, have the right JSON type (int64 / int32 / string / bool)
+F shapeOK(v:any,i64s:[]s,i32s:[]s,strs:[]s,bools:[]s)->b{
+m, ok := v.(map[string]any)
+R !ok => false
+for _, k := range i64s {
+x, has := m[k]
+R has && !isInt(x, math.MinInt64, math.MaxInt64) => false
+}
+for _, k := range i32s {
+x, has := m[k]
+R has && !isInt(x, math.MinInt32, math.MaxInt32) => false
+}
+for _, k := range strs {
+x, has := m[k]
+R has && !isStr(x) => false
+}
+for _, k := range bools {
+x, has := m[k]
+R has && !isBool(x) => false
+}
+R true
+}
+
+VAR petStatuses:[]s=[]string{"available", "pending", "sold"}
+VAR orderStatuses:[]s=[]string{"placed", "approved", "delivered"}
+
+F checkPet(m:{s:any})->?{
+name, hasName := m["name"]
+FAIL !hasName || !isStr(name) 422 "name: required string"
+urls, ok := m["photoUrls"].([]any)
+FAIL !ok 422 "photoUrls: required array of strings"
+for _, u := range urls {
+FAIL !isStr(u) 422 "photoUrls: must contain strings"
+}
+FAIL !shapeOK(m, []string{"id"}, nil, nil, nil) 422 "id: must be int64"
+st, hasSt := m["status"]
+FAIL hasSt && !isEnum(st, petStatuses) 422 "status: must be available, pending or sold"
+cat, hasCat := m["category"]
+FAIL hasCat && !shapeOK(cat, []string{"id"}, nil, []string{"name"}, nil) 422 "category: invalid"
+tags, hasTags := m["tags"]
+if hasTags {
+list, isList := tags.([]any)
+FAIL !isList 422 "tags: must be an array"
+for _, t := range list {
+FAIL !shapeOK(t, []string{"id"}, nil, []string{"name"}, nil) 422 "tags: invalid tag"
+}
+}
+R nil
+}
+
+F checkOrder(m:{s:any})->?{
+FAIL !shapeOK(m, []string{"id", "petId"}, []string{"quantity"}, []string{"shipDate", "status"}, []string{"complete"}) 422 "order: invalid field type"
+st, hasSt := m["status"]
+FAIL hasSt && !isEnum(st, orderStatuses) 422 "status: must be placed, approved or delivered"
+d, hasD := m["shipDate"]
+if hasD {
+_, err := time.Parse(time.RFC3339, d.(string))
+FAIL err != nil 422 "shipDate: must be a date-time"
+}
+R nil
+}
+
+F checkUser(m:{s:any})->?{
+FAIL !shapeOK(m, []string{"id"}, []string{"userStatus"}, []string{"username", "firstName", "lastName", "email", "password", "phone"}, nil) 422 "user: invalid field type"
+R nil
+}
+
+// pickId keeps the id sent by the client, or takes the next free number of seq
+F pickId(m:{s:any},seq:*int64,used:func(int64)bool)->i64{
+v, has := m["id"]
+if has {
+n, _ := v.(json.Number).Int64()
+R n
+}
+for {
+*seq = *seq + 1
+if !used(*seq) { break }
+}
+m["id"] = json.Number(strconv.FormatInt(*seq, 10))
+R *seq
+}
+
+F idParam(ctx:ReqCtx,name:s)->?i64{
+n, err := strconv.ParseInt(ctx.Params[name], 10, 64)
+FAIL err != nil 400 => name + ": must be an integer"
+R n
+}

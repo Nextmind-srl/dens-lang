@@ -1,0 +1,10 @@
+M main
+
+F main(){
+port := os.Getenv("PORT")
+port = ? port == "" => "8080"
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+fmt.Println("petstore (dens) listening on :" + port)
+log.Fatal(http.ListenAndServe(":"+port, mux))
+}

@@ -1,0 +1,51 @@
+Schemathesis v4.36.1
+━━━━━━━━━━━━━━━━━━━━
+
+ ✅  Loaded specification from spec_fixed.yaml (in 0.25s)
+
+     Base URL:         http://localhost:8080
+     Specification:    Open API 3.0.4
+     Operations:       19 selected / 19 total
+
+ ✅  API capabilities:
+
+     Supports NULL byte in headers:                            ✘
+     Accepts backslash and control characters in URL paths:    ✓
+
+ ✅  Examples (in 0.11s)
+
+     ✅  7 passed  ⏭  12 skipped
+
+ ✅  Coverage (in 1.35s)
+
+     ✅ 19 passed
+
+ ✅  Fuzzing (in 4.51s)
+
+     ✅ 19 passed
+
+ ✅  Stateful (in 7.17s)
+
+     Scenarios:    320
+     API Links:    54 covered / 62 selected / 62 total (62 inferred)
+
+     ✅ 320 passed
+
+=================================== SUMMARY ====================================
+
+API Operations:
+  Selected: 19/19
+  Tested: 19
+
+Test Phases:
+  ✅ Examples
+  ✅ Coverage
+  ✅ Fuzzing
+  ✅ Stateful
+
+Test cases:
+  2977 generated, 2977 passed
+
+Seed: 1
+
+========================== No issues found in 13.20s ===========================

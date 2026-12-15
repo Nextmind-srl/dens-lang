@@ -1,0 +1,73 @@
+M main
+I net/http/httptest
+
+TEST helpers{
+isInt(json.Number("5"), 0, 10) == true
+isInt(json.Number("50"), 0, 10) == false
+isInt("5", 0, 10) == false
+isEnum("sold", petStatuses) == true
+isEnum("gone", petStatuses) == false
+J.encode(errBody(404, "pet: not found")) == "{\"code\":404,\"message\":\"pet: not found\",\"type\":\"error\"}"
+}
+
+TEST api{
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+tok := AUTH.sign("ann", "USER", "", "")
+call := func(method, path, body, tok string) (int, string) {
+req := httptest.NewRequest(method, path, strings.NewReader(body))
+if tok != "" { req.Header.Set("Authorization", "Bearer "+tok) }
+rec := httptest.NewRecorder()
+mux.ServeHTTP(rec, req)
+return rec.Code, rec.Body.String()
+}
+code, _ := call("GET", "/pet/1", "", "")
+code == 401
+rec := httptest.NewRecorder()
+req := httptest.NewRequest("POST", "/pet/findByStatus", nil)
+req.Header.Set("Authorization", "Bearer "+tok)
+mux.ServeHTTP(rec, req)
+rec.Code == 405
+rec.Header().Get("Allow") == "GET, HEAD"
+code, body := call("POST", "/pet", "{\"name\":\"rex\",\"photoUrls\":[\"a\"],\"status\":\"available\"}", tok)
+code == 200
+J.int(body, "id") == 1
+code, _ = call("POST", "/pet", "{\"name\":\"rex\"}", tok)
+code == 422
+code, body = call("POST", "/pet", "{\"id\":9007199254740993,\"name\":\"big\",\"photoUrls\":[],\"status\":\"sold\"}", tok)
+strings.Contains(body, "9007199254740993") == true
+code, body = call("GET", "/pet/findByStatus?status=sold", "", tok)
+len(J.path(body, "").([]any)) == 1
+code, _ = call("GET", "/pet/findByStatus?status=gone", "", tok)
+code == 400
+code, _ = call("GET", "/pet/abc", "", tok)
+code == 400
+code, body = call("GET", "/store/inventory", "", tok)
+J.int(body, "available") == 1
+code, _ = call("DELETE", "/pet/1", "", tok)
+code == 200
+code, _ = call("GET", "/pet/1", "", tok)
+code == 404
+code, _ = call("POST", "/store/order", "{\"petId\":1,\"quantity\":2,\"status\":\"placed\",\"shipDate\":\"2026-01-01T10:00:00Z\"}", "")
+code == 200
+code, _ = call("POST", "/store/order", "{\"quantity\":\"x\"}", "")
+code == 422
+code, _ = call("POST", "/user", "{\"username\":\"ann\",\"email\":\"a@b.c\"}", "")
+code == 200
+code, _ = call("GET", "/user/ann", "", "")
+code == 200
+code, _ = call("GET", "/user/nobody", "", "")
+code == 404
+code, _ = call("POST", "/user", "{}", "")
+code == 422
+code, _ = call("POST", "/user", "", "")
+code == 422
+code, _ = call("POST", "/user/createWithList", "[]", "")
+code == 422
+code, _ = call("PUT", "/user/ann", "{\"email\":\"x@y.z\"}", "")
+code == 422
+code, body = call("GET", "/pet/findByTags?tags=x&tags=y", "", tok)
+code == 200
+code, body = call("GET", "/user/login?username=ann&password=x", "", "")
+code == 200
+}

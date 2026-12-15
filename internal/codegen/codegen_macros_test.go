@@ -897,3 +897,45 @@ QUERY byIdMysql(id:i)->Row in mydb "SELECT id, name FROM rows WHERE id=:id"
 		t.Fatalf("expected default sqlite/mysql ? placeholder, got:\n%s", out.GoSource)
 	}
 }
+
+// ctx.Out sets response headers (also on error responses); ctx.QueryAll keeps repeated query parameters.
+func TestV094ResponseHeadersAndQueryAll(t *testing.T) {
+	src := `M hdrs
+I net/http/httptest
+HTTP * [lock]
+HTTP G /h/:id hello
+HTTP D /h/:id nope
+HTTP OPTIONS /h/:id opts [status=204]
+F hello(ctx:ReqCtx)->any{
+ctx.Out["X-Test"] = "ok"
+R J.obj("tags", ctx.QueryAll["t"], "first", ctx.Query["t"])
+}
+F opts(ctx:ReqCtx)->any{
+ctx.Out["Allow"] = "GET, DELETE"
+R nil
+}
+F nope(ctx:ReqCtx)->?any{
+ctx.Out["Allow"] = "GET"
+FAIL len(ctx.Body) >= 0 405 "method not allowed"
+R nil
+}
+TEST api{
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+rec := httptest.NewRecorder()
+mux.ServeHTTP(rec, httptest.NewRequest("GET", "/h/1?t=a&t=b", nil))
+rec.Header().Get("X-Test") == "ok"
+J.encode(J.path(rec.Body.String(), "tags")) == "[\"a\",\"b\"]"
+J.str(rec.Body.String(), "first") == "a"
+rec = httptest.NewRecorder()
+mux.ServeHTTP(rec, httptest.NewRequest("DELETE", "/h/1", nil))
+rec.Code == 405
+rec.Header().Get("Allow") == "GET"
+rec = httptest.NewRecorder()
+mux.ServeHTTP(rec, httptest.NewRequest("OPTIONS", "/h/1", nil))
+rec.Code == 204
+rec.Header().Get("Allow") == "GET, DELETE"
+}
+`
+	transpileAndGoTest(t, src, "hdrs")
+}

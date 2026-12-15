@@ -24,7 +24,7 @@ var (
 	reType         = regexp.MustCompile(`^T\s+(\w+)\((.+)\)(?:\s+\[?err="?([A-Za-z][A-Za-z0-9_]*)"?\]?)?$`)
 	reFSM          = regexp.MustCompile(`^FSM\s+(\w+)\((.+)\)(?:\s+\[?err="?([A-Za-z][A-Za-z0-9_]*)"?\]?)?$`)
 	reFunc         = regexp.MustCompile(`^(?:memo\(([^)]+)\)\s+)?F\s+(\w+)\(((?:[^()]|\([^()]*\))*)\)(?:\s*->\s*(\([^)]+\)|\?(?:(?:\[\]|\*)*(?:map\[[\w\.\*]+\](?:\[\]|\*)*)?[\w\.]+|\{[^}]+\})?|(?:(?:\[\]|\*)*(?:map\[[\w\.\*]+\](?:\[\]|\*)*)?[\w\.]+|\{[^}]+\})))?(?:\s*\[([^\]]*)\])?\s*\{(.*)$`)
-	reHTTP         = regexp.MustCompile(`^HTTP\s+(G|P|U|D|GET|POST|PUT|DELETE|PATCH)\s+(\S+)\s+(\w+)(?:\s+(.*))?$`)
+	reHTTP         = regexp.MustCompile(`^HTTP\s+(G|P|U|D|GET|POST|PUT|DELETE|PATCH|OPTIONS)\s+(\S+)\s+(\w+)(?:\s+(.*))?$`)
 	reHTTPDefaults = regexp.MustCompile(`^HTTP\s+\*\s+(.+)$`)
 	reHTTPBrk      = regexp.MustCompile(`\[(\w+)(?:=([^\]]+))?\]`)
 	reTest         = regexp.MustCompile(`^TEST\s+(\w+)\s*\{(.*)$`)

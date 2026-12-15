@@ -1,0 +1,384 @@
+Schemathesis v4.36.1
+━━━━━━━━━━━━━━━━━━━━
+
+ ✅  Loaded specification from petstore_json.yaml (in 0.68s)
+
+     Base URL:         http://localhost:8080
+     Specification:    Open API 3.0.4
+     Operations:       19 selected / 19 total
+
+ ✅  API capabilities:
+
+     Supports NULL byte in headers:                            ✘
+     Accepts backslash and control characters in URL paths:    ✓
+
+ ✅  Examples (in 0.94s)
+
+     ✅  7 passed  ⏭  12 skipped
+
+ ❌  Coverage (in 1.15s)
+
+     ✅ 13 passed  ❌ 6 failed
+
+ ❌  Fuzzing (in 2.98s)
+
+     ✅  9 passed  ❌ 10 failed
+
+ ❌  Stateful (in 1.82s)
+
+     Scenarios:    90
+     API Links:    28 covered / 62 selected / 62 total (62 inferred)
+
+     ✅ 80 passed  ❌ 10 failed
+
+=================================== FAILURES ===================================
+_____________________________ GET /pet/findByTags ______________________________
+1. Test Case ID: P7f69l
+
+- ST202 Schema-valid request rejected
+
+    Valid data should have been accepted
+    Expected: 2xx, 3xx, 401, 403, 404, 409, 429, 5xx
+
+[400] Bad Request:
+
+    `{"code":400,"message":"tags: required","type":"error"}`
+
+Reproduce with:
+
+    curl -X GET -H 'Authorization: [Filtered]' 'http://localhost:8080/pet/findByTags?tags='
+
+    st replay P7f69l
+
+_______________________________ GET /pet/{petId} _______________________________
+1. Test Case ID: KKPFW7
+
+- ST108 Response violates schema (2 violations)
+
+    null is not of type "string"
+
+    Validated against the response schema for status code 200.
+
+    Schema at /components/schemas/Pet/properties/status:
+
+        {
+            "type": "string",
+            "description": "pet status in the store",
+            "enum": [
+                "available",
+                "pending",
+                "sold"
+            ]
+        }
+
+    Value:
+
+        null
+
+    null is not one of "available", "pending" or "sold"
+
+    Validated against the response schema for status code 200.
+
+    Schema at /components/schemas/Pet/properties/status:
+
+        {
+            "enum": [
+                "available",
+                "pending",
+                "sold"
+            ],
+            "type": "string",
+            "description": "pet status in the store"
+        }
+
+    Value:
+
+        null
+
+[200] OK:
+
+    `{"":[],"\u0007":{"(╯°□°）╯︵ ┻━┻)":{},"Ø򴑕":{},"򭁂n":"𰌶"},"category":{"":{"򸋂":-4442147612923023.0}},"id":1,"name":"doggie","photoUrls":["¯򾊟×ø«n󒨥򑉆","򍇩¦","","","򸞘¯甌8Ð×Ü2Ì","#","\u0018\u0014󀯇qÊ򛊿{U*򥥿􍛾hWê[ÿ-","_0»¢񓑩\\¥pv"],"status":null,"tags":[{"":[[{"NQ죟\u001aùÒ":false,"´S򖎂":"cx¡\f","򓖏=\u0018":-157474770},"\u000e",{"âØ\u003e":false}]],"5":{}},{"":{"":[null],"𲑹A\u001c\u0011Î³":{"ÿMM\u0016ºßPy\u001dê":-8307733878070596.0,"񥖻PkVÛ4½*¬½,\u0014gª򭙑":null,"󅠉":null},"򬷻KÔ\f󈿹\n¾\u003eÜ\u0026D񇑖Éÿ񙇲򩲷a£~t񓖎àI\u0016\u // Output truncated...`
+
+Reproduce with:
+
+    curl -X GET -H 'Authorization: [Filtered]' http://localhost:8080/pet/1
+
+    st replay KKPFW7
+
+_______________________________ GET /user/login ________________________________
+1. Test Case ID: e44fJL
+
+- ST202 Schema-valid request rejected
+
+    Valid data should have been accepted
+    Expected: 2xx, 3xx, 401, 403, 404, 409, 429, 5xx
+
+[400] Bad Request:
+
+    `{"code":400,"message":"invalid username/password supplied","type":"error"}`
+
+Reproduce with:
+
+    curl -X GET -H 'Authorization: [Filtered]' 'http://localhost:8080/user/login?username=&password=%5BFiltered%5D'
+
+    st replay e44fJL
+
+____________________________ POST /pet/findByStatus ____________________________
+1. Test Case ID: kEvBXN
+
+- ST204 Wrong response to undeclared method
+
+    Unsupported method POST returned 400, expected 405 Method Not Allowed
+
+    Return 405 for methods not listed in the OpenAPI spec
+
+[400] Bad Request:
+
+    `{"code":400,"message":"petId: must be an integer","type":"error"}`
+
+Reproduce with:
+
+    curl -X POST -H 'Authorization: [Filtered]' 'http://localhost:8080/pet/findByStatus?status=available'
+
+    st replay kEvBXN
+
+______________________________ POST /pet/{petId} _______________________________
+1. Test Case ID: WO4j1l
+
+- ST202 Schema-valid request rejected
+
+    Valid data should have been accepted
+    Expected: 2xx, 3xx, 401, 403, 404, 409, 429, 5xx
+
+[400] Bad Request:
+
+    `{"code":400,"message":"status: must be available, pending or sold","type":"error"}`
+
+Reproduce with:
+
+    curl -X POST -H 'Authorization: [Filtered]' 'http://localhost:8080/pet/1?status=0'
+
+    st replay WO4j1l
+
+2. Test Case ID: 5cY6fk
+
+- ST108 Response violates schema (2 violations)
+
+    null is not of type "string"
+
+    Validated against the response schema for status code 200.
+
+    Schema at /components/schemas/Pet/properties/status:
+
+        {
+            "type": "string",
+            "description": "pet status in the store",
+            "enum": [
+                "available",
+                "pending",
+                "sold"
+            ]
+        }
+
+    Value:
+
+        null
+
+    null is not one of "available", "pending" or "sold"
+
+    Validated against the response schema for status code 200.
+
+    Schema at /components/schemas/Pet/properties/status:
+
+        {
+            "enum": [
+                "available",
+                "pending",
+                "sold"
+            ],
+            "type": "string",
+            "description": "pet status in the store"
+        }
+
+    Value:
+
+        null
+
+[200] OK:
+
+    `{"":[],"\u0007":{"(╯°□°）╯︵ ┻━┻)":{},"Ø򴑕":{},"򭁂n":"𰌶"},"category":{"":{"򸋂":-4442147612923023.0}},"id":1,"name":"doggie","photoUrls":["¯򾊟×ø«n󒨥򑉆","򍇩¦","","","򸞘¯甌8Ð×Ü2Ì","#","\u0018\u0014󀯇qÊ򛊿{U*򥥿􍛾hWê[ÿ-","_0»¢񓑩\\¥pv"],"status":null,"tags":[{"":[[{"NQ죟\u001aùÒ":false,"´S򖎂":"cx¡\f","򓖏=\u0018":-157474770},"\u000e",{"âØ\u003e":false}]],"5":{}},{"":{"":[null],"𲑹A\u001c\u0011Î³":{"ÿMM\u0016ºßPy\u001dê":-8307733878070596.0,"񥖻PkVÛ4½*¬½,\u0014gª򭙑":null,"󅠉":null},"򬷻KÔ\f󈿹\n¾\u003eÜ\u0026D񇑖Éÿ񙇲򩲷a£~t񓖎àI\u0016\u // Output truncated...`
+
+Reproduce with:
+
+    curl -X POST -H 'Authorization: [Filtered]' http://localhost:8080/pet/1
+
+    st replay 5cY6fk
+
+________________________ POST /pet/{petId}/uploadImage _________________________
+1. Test Case ID: DMsciP
+
+- ST202 Schema-valid request rejected
+
+    Valid data should have been accepted
+    Expected: 2xx, 3xx, 401, 403, 404, 409, 429, 5xx
+
+[400] Bad Request:
+
+    `{"code":400,"message":"file: no file uploaded","type":"error"}`
+
+Reproduce with:
+
+    curl -X POST -H 'Authorization: [Filtered]' -H 'Content-Type: application/octet-stream' http://localhost:8080/pet/1/uploadImage
+
+    st replay DMsciP
+
+______________________________ POST /store/order _______________________________
+1. Test Case ID: AP9LZA
+
+- ST202 Schema-valid request rejected
+
+    Valid data should have been accepted
+    Expected: 2xx, 3xx, 401, 403, 404, 409, 429, 5xx
+
+[400] Bad Request:
+
+    `{"code":400,"message":"body: invalid JSON","type":"error"}`
+
+Reproduce with:
+
+    curl -X POST -H 'Authorization: [Filtered]' http://localhost:8080/store/order
+
+    st replay AP9LZA
+
+__________________________________ POST /user __________________________________
+1. Test Case ID: o2UZSC
+
+- ST202 Schema-valid request rejected
+
+    Valid data should have been accepted
+    Expected: 2xx, 3xx, 401, 403, 404, 409, 429, 5xx
+
+[422] Unprocessable Content:
+
+    `{"code":422,"message":"username: required","type":"error"}`
+
+Reproduce with:
+
+    curl -X POST -H 'Authorization: [Filtered]' -H 'Content-Type: application/json' -d '{}' http://localhost:8080/user
+
+    st replay o2UZSC
+
+__________________________ POST /user/createWithList ___________________________
+1. Test Case ID: 9kCmE6
+
+- ST202 Schema-valid request rejected
+
+    Valid data should have been accepted
+    Expected: 2xx, 3xx, 401, 403, 404, 409, 429, 5xx
+
+[422] Unprocessable Content:
+
+    `{"code":422,"message":"username: required","type":"error"}`
+
+Reproduce with:
+
+    curl -X POST -H 'Authorization: [Filtered]' -H 'Content-Type: application/json' -d '[{}]' http://localhost:8080/user/createWithList
+
+    st replay 9kCmE6
+
+2. Test Case ID: NHfODk
+
+- ST202 Schema-valid request rejected
+
+    Valid data should have been accepted
+    Expected: 2xx, 3xx, 401, 403, 404, 409, 429, 5xx
+
+[400] Bad Request:
+
+    `{"code":400,"message":"body: invalid JSON","type":"error"}`
+
+Reproduce with:
+
+    curl -X POST -H 'Authorization: [Filtered]' http://localhost:8080/user/createWithList
+
+    st replay NHfODk
+
+___________________________________ PUT /pet ___________________________________
+1. Test Case ID: vfVAWS
+
+- ST202 Schema-valid request rejected
+
+    Valid data should have been accepted
+    Expected: 2xx, 3xx, 401, 403, 404, 409, 429, 5xx
+
+[400] Bad Request:
+
+    `{"code":400,"message":"id: required","type":"error"}`
+
+Reproduce with:
+
+    curl -X PUT -H 'Authorization: [Filtered]' -H 'Content-Type: application/json' -d '{"name": "doggie", "photoUrls": []}' http://localhost:8080/pet
+
+    st replay vfVAWS
+
+_____________________________ PUT /user/{username} _____________________________
+1. Test Case ID: kURo7E
+
+- ST202 Schema-valid request rejected
+
+    Valid data should have been accepted
+    Expected: 2xx, 3xx, 401, 403, 404, 409, 429, 5xx
+
+[400] Bad Request:
+
+    `{"code":400,"message":"body: invalid JSON","type":"error"}`
+
+Reproduce with:
+
+    curl -X PUT -H 'Authorization: [Filtered]' http://localhost:8080/user/theUser
+
+    st replay kURo7E
+
+________________________________ Stateful tests ________________________________
+1. Test Case ID: iPwpZV
+
+- ST202 Schema-valid request rejected
+
+    Valid data should have been accepted
+    Expected: 2xx, 3xx, 401, 403, 404, 409, 429, 5xx
+
+[400] Bad Request:
+
+    `{"code":400,"message":"body: invalid JSON","type":"error"}`
+
+Reproduce with:
+
+    curl -X POST -H 'Authorization: [Filtered]' http://localhost:8080/user
+
+    st replay iPwpZV
+
+=================================== SUMMARY ====================================
+
+API Operations:
+  Selected: 19/19
+  Tested: 19
+
+Test Phases:
+  ✅ Examples
+  ❌ Coverage
+  ❌ Fuzzing
+  ❌ Stateful
+
+Failures:
+  ❌ ST108 Response violates schema: 4
+  ❌ ST202 Schema-valid request rejected: 11
+  ❌ ST204 Wrong response to undeclared method: 1
+
+For more information, run `st explain <code>` for ST108, ST202, ST204.
+
+Test cases:
+  1565 generated, 14 found 16 unique failures
+
+Seed: 233823827091330470689733424495948460966
+
+============================= 16 failures in 6.97s =============================

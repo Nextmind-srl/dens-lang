@@ -1,12 +1,12 @@
 # MODULE: HTTP (web APIs)
 
 ```text
-HTTP GET|POST|PUT|PATCH|DELETE /api/items/:id handlerFn [auth=*|Admin,Editor] [status=201] [lock] [audit=ACTION] [as text/csv]
+HTTP GET|POST|PUT|PATCH|DELETE|OPTIONS /api/items/:id handlerFn [auth=*|Admin,Editor] [status=201] [lock] [audit=ACTION] [as text/csv]
 HTTP * [lock]          // options applied to every route of the module
 ```
 Generates `RegisterRoutes(mux *http.ServeMux)`. A server: `M main` + `F main(){ mux := http.NewServeMux()` / `RegisterRoutes(mux)` / `log.Fatal(http.ListenAndServe(":"+port, mux)) }`.
 - Handler: `F h(ctx:ReqCtx)->?any` (also `()`, `(body:T)`, `(ctx:ReqCtx, body:T)`; return `R` or `?R`). The result is written as JSON.
-- `ReqCtx`: `UserId`, `Role`, `TenantId`, `Body` are strings; `Params`, `Query`, `Headers` are `map[string]string` (`ctx.Params["id"]`, `ctx.Query["limit"]`).
+- `ReqCtx`: `UserId`, `Role`, `TenantId`, `Body` are strings; `Params`, `Query`, `Headers` are `map[string]string` (`ctx.Params["id"]`, `ctx.Query["limit"]`). `ctx.QueryAll` is `map[string][]string` with every value of a repeated parameter (`?tags=a&tags=b`). `ctx.Out` is a `map[string]string` of response headers: `ctx.Out["Allow"] = "GET, HEAD"` is sent with the success AND the error response (`FAIL ... 405 "..."`).
 - `[auth=*]`: needs `Authorization: Bearer <t>` or `Token <t>` (any valid token, any role), else 401; `[auth=Admin,Editor]` checks the role (403). Without `[auth]` a valid token still fills `ctx.UserId` (optional auth).
   `AUTH.sign(uid, role, tenant, "")` makes a token (`uid` is a STRING); `AUTH.setSecret(s)`; optional hook `AuthCheck = fn` (`fn(ctx:ReqCtx)->?`).
 - `[status=201]` success code; `[status=204]` sends no body. `[lock]` = one RW lock for all routes (GET read, others write): use it with module `VAR` state.

@@ -4,7 +4,7 @@
 
 Dens transpiles to idiomatic, `gofmt`-formatted **Go** with no runtime library to install (the few helpers a program needs are emitted as plain Go in its own package), so every program is normal Go you can read, audit and build without Dens.
 
-> **Status:** **v0.9 RC (Public Preview)** — syntax frozen ([docs/DENS_SPEC_V1.md](docs/DENS_SPEC_V1.md)), 26 codegen tests and 15 Dens RealWorld implementations (2 hand-checked + 13 written by blind agents) passing 157/157. The transpiler is still regex/heuristic-based; replacing it with a recursive-descent parser + local type inference is the milestone for v1.0. We report unfavourable numbers alongside favourable ones.
+> **Status:** **v0.9 RC (Public Preview)** — syntax frozen ([docs/DENS_SPEC_V1.md](docs/DENS_SPEC_V1.md)), 27 codegen tests and 15 Dens RealWorld implementations (2 hand-checked + 13 written by blind agents) passing 157/157. The transpiler is still regex/heuristic-based; replacing it with a recursive-descent parser + local type inference is the milestone for v1.0. We report unfavourable numbers alongside favourable ones.
 
 ---
 
@@ -150,6 +150,7 @@ dens build apps/dens_eval_harness.dens -o bin/dens_eval_harness
 ## Documentation
 - **Language Specification (v0.9 RC, frozen syntax):** [docs/DENS_SPEC_V1.md](docs/DENS_SPEC_V1.md)
 - **Modular LLM Manual:** [docs/manual/core.md](docs/manual/core.md) (`+ http.md, sql.md, fsm.md, concurrency.md`) and [docs/HELPDEV.md](docs/HELPDEV.md)
+- **Petstore + Schemathesis (property-based API testing, with an analysis of the findings):** [examples/petstore/](examples/petstore/) and [RESULTS.md](examples/petstore/RESULTS.md)
 - **RealWorld Report & Blind Tests:** [benchmarks/realworld/FINAL_REPORT.md](benchmarks/realworld/FINAL_REPORT.md), [benchmarks/blind/BLIND_TEST.md](benchmarks/blind/BLIND_TEST.md), [benchmarks/blind_gemini/MAINTENANCE_TEST_GEMINI.md](benchmarks/blind_gemini/MAINTENANCE_TEST_GEMINI.md), [benchmarks/blind/MAINTENANCE_TEST.md](benchmarks/blind/MAINTENANCE_TEST.md)
 - **Hidden-test LLM Harness (`H01–H06` here; `H07` is kept private as a hold-out):** [apps/dens_eval_harness.dens](apps/dens_eval_harness.dens) and [benchmarks/harnesses/](benchmarks/harnesses/)
 

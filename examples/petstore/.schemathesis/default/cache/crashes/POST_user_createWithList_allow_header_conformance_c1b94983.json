@@ -1,0 +1,94 @@
+{
+  "operation": "POST /user/createWithList",
+  "method": "OPTIONS",
+  "path_template": "/user/createWithList",
+  "fingerprint": "c1b94983",
+  "case_id": "AoxZ7y",
+  "code_sample": "curl -X OPTIONS -H 'Authorization: [Filtered]' -H 'Content-Type: application/json' -d '[{\"id\": 10, \"username\": \"theUser\", \"firstName\": \"John\", \"lastName\": \"James\", \"email\": \"john@email.com\", \"password\": \"[Filtered]\", \"phone\": \"12345\", \"userStatus\": 1}]' http://localhost:8080/user/createWithList",
+  "sequence": [
+    {
+      "method": "OPTIONS",
+      "url": "http://localhost:8080/user/createWithList",
+      "url_template": "http://localhost:8080/user/createWithList",
+      "headers": {
+        "User-Agent": "schemathesis/4.30.1",
+        "Accept-Encoding": "gzip, deflate",
+        "Accept": "*/*",
+        "Connection": "keep-alive",
+        "Authorization": "[Filtered]",
+        "X-Schemathesis-TestCaseId": "AoxZ7y",
+        "Content-Type": "application/json",
+        "Content-Length": "160"
+      },
+      "response": {
+        "status_code": 405,
+        "headers": {
+          "allow": "DELETE, GET, HEAD, POST, PUT",
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff",
+          "date": "Tue, 15 Dec 2026 21:04:44 GMT",
+          "content-length": "19"
+        },
+        "body": "Method Not Allowed\n"
+      },
+      "link": null,
+      "checks": [
+        {
+          "name": "allow_header_conformance",
+          "status": "failure",
+          "message": "Invalid Allow header\n\n`Allow` header does not match the schema \u2014 undocumented methods advertised: DELETE, GET, PUT\n\nList exactly the methods this resource supports in `Allow`"
+        }
+      ],
+      "meta": {
+        "generation": {
+          "time": 8.153991075232625e-06,
+          "mode": "negative"
+        },
+        "components": {
+          "BODY": "positive"
+        },
+        "phase": {
+          "name": "coverage",
+          "data": {
+            "type": "CoveragePhaseData",
+            "description": "Unspecified HTTP method: OPTIONS",
+            "location": null,
+            "parameter": null,
+            "parameter_location": null,
+            "scenario": "unspecified_http_method"
+          }
+        },
+        "pool_draws": [],
+        "pool_misses": [],
+        "semantic_draws": [],
+        "dictionary_draws": [],
+        "constants_draws": [],
+        "raw_containers": {}
+      },
+      "path": "/user/createWithList",
+      "path_parameters": {},
+      "query": {},
+      "case_headers": {
+        "Authorization": "[Filtered]"
+      },
+      "cookies": {},
+      "case_body": {
+        "encoding": "json",
+        "value": [
+          {
+            "id": 10,
+            "username": "theUser",
+            "firstName": "John",
+            "lastName": "James",
+            "email": "john@email.com",
+            "password": "[Filtered]",
+            "phone": "12345",
+            "userStatus": 1
+          }
+        ]
+      },
+      "media_type": "application/json",
+      "parent_index": null
+    }
+  ]
+}

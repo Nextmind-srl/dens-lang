@@ -1,0 +1,91 @@
+{
+  "operation": "GET /pet/findByStatus",
+  "method": "OPTIONS",
+  "path_template": "/pet/findByStatus",
+  "fingerprint": "eb412344",
+  "case_id": "Qzmsom",
+  "code_sample": "curl -X OPTIONS -H 'Authorization: [Filtered]' 'http://localhost:8080/pet/findByStatus?status=available'",
+  "sequence": [
+    {
+      "method": "OPTIONS",
+      "url": "http://localhost:8080/pet/findByStatus?status=available",
+      "url_template": "http://localhost:8080/pet/findByStatus",
+      "headers": {
+        "User-Agent": "schemathesis/4.30.1",
+        "Accept-Encoding": "gzip, deflate",
+        "Accept": "*/*",
+        "Connection": "keep-alive",
+        "Authorization": "[Filtered]",
+        "X-Schemathesis-TestCaseId": "Qzmsom",
+        "Content-Length": "0"
+      },
+      "response": {
+        "status_code": 405,
+        "headers": {
+          "allow": "DELETE, GET, HEAD, POST",
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff",
+          "date": "Tue, 15 Dec 2026 21:04:43 GMT",
+          "content-length": "19"
+        },
+        "body": "Method Not Allowed\n"
+      },
+      "link": null,
+      "checks": [
+        {
+          "name": "allow_header_conformance",
+          "status": "failure",
+          "message": "Invalid Allow header\n\n`Allow` header does not match the schema \u2014 undocumented methods advertised: DELETE, POST\n\nList exactly the methods this resource supports in `Allow`"
+        }
+      ],
+      "meta": {
+        "generation": {
+          "time": 1.45800004247576e-05,
+          "mode": "negative"
+        },
+        "components": {
+          "HEADER": "positive",
+          "QUERY": "positive"
+        },
+        "phase": {
+          "name": "coverage",
+          "data": {
+            "type": "CoveragePhaseData",
+            "description": "Unspecified HTTP method: OPTIONS",
+            "location": null,
+            "parameter": null,
+            "parameter_location": null,
+            "scenario": "unspecified_http_method"
+          }
+        },
+        "pool_draws": [],
+        "pool_misses": [],
+        "semantic_draws": [],
+        "dictionary_draws": [],
+        "constants_draws": [],
+        "raw_containers": {
+          "HEADER": {
+            "Authorization": "Bearer "
+          },
+          "QUERY": {
+            "status": "available"
+          }
+        }
+      },
+      "path": "/pet/findByStatus",
+      "path_parameters": {},
+      "query": {
+        "status": "available"
+      },
+      "case_headers": {
+        "Authorization": "[Filtered]"
+      },
+      "cookies": {},
+      "case_body": {
+        "encoding": "none"
+      },
+      "media_type": null,
+      "parent_index": null
+    }
+  ]
+}
