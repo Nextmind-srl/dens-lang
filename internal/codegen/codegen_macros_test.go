@@ -437,7 +437,7 @@ firstNote() == nil
 }
 `
 	out := transpileAndGoTest(t, src, "httpx")
-	for _, want := range []string{"_densHTTPMu.Lock()", "_st := 201", "_ctx.Body = string(_rawBody)", "Note *string", "if _, _err := mustUser(ctx); _err != nil"} {
+	for _, want := range []string{"_densHTTPMu.Lock()", "status: 201", "_ctx.Body = string(_rawBody)", "Note *string", "if _, _err := mustUser(ctx); _err != nil"} {
 		if !strings.Contains(out.GoSource, want) {
 			t.Fatalf("missing %q in generated Go", want)
 		}

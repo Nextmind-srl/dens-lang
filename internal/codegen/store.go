@@ -34,6 +34,28 @@ func emitStores(out *bytes.Buffer, f *parser.File, typeSet map[string]*parser.Ty
 	addImportIfMissing(imports, "fmt")
 	addImportIfMissing(imports, "strings")
 
+	// Tree-shake unused STORE methods only in executable `M main` packages (library packages export all CRUD methods as public API).
+	var refBuf strings.Builder
+	treeShake := f.Module == "main" && len(f.Funcs) > 0
+	if treeShake {
+		for _, fn := range f.Funcs {
+			for _, bl := range fn.Body {
+				refBuf.WriteString(bl.Text)
+				refBuf.WriteByte('\n')
+			}
+		}
+		for _, ts := range f.Tests {
+			for _, ch := range ts.Cases {
+				refBuf.WriteString(ch.Text)
+				refBuf.WriteByte('\n')
+			}
+		}
+	}
+	allRefs := refBuf.String()
+	wantFn := func(name string) bool {
+		return !treeShake || strings.Contains(allRefs, name)
+	}
+
 	for _, st := range f.Stores {
 		td, ok := typeSet[st.TypeName]
 		if !ok {
@@ -193,15 +215,29 @@ func emitStores(out *bytes.Buffer, f *parser.File, typeSet map[string]*parser.Ty
 			}
 		}
 
-		// 2a. Save<Type>(v <Type>) (<Type>, error)
-		fmt.Fprintf(out, "func Save%s(v %s) (%s, error) {\n", tName, tName, tName)
-		emitSaveBody(db)
-		fmt.Fprintf(out, "}\n\n")
+		wantSave := wantFn("Save" + tName + "(")
+		wantSaveTx := wantFn("Save" + tName + "Tx(")
+		wantGet := hasID && wantFn("Get"+tName+"(")
+		wantGetTx := hasID && wantFn("Get"+tName+"Tx(")
+		wantPage := wantFn("Page" + tName + "(")
+		wantList := wantFn("List"+tName+"(") || wantPage
+		wantListTx := wantFn("List" + tName + "Tx(")
+		wantDel := hasID && wantFn("Delete"+tName+"(")
+		wantDelTx := hasID && wantFn("Delete"+tName+"Tx(")
+		wantCount := wantFn("Count"+tName+"(") || wantPage
+		wantCountTx := wantFn("Count" + tName + "Tx(")
 
-		// 2b. Save<Type>Tx(tx *sql.Tx, v <Type>) (<Type>, error)
-		fmt.Fprintf(out, "func Save%sTx(tx *sql.Tx, v %s) (%s, error) {\n", tName, tName, tName)
-		emitSaveBody("tx")
-		fmt.Fprintf(out, "}\n\n")
+		// 2a/2b. Save<Type> / Save<Type>Tx
+		if wantSave {
+			fmt.Fprintf(out, "func Save%s(v %s) (%s, error) {\n", tName, tName, tName)
+			emitSaveBody(db)
+			fmt.Fprintf(out, "}\n\n")
+		}
+		if wantSaveTx {
+			fmt.Fprintf(out, "func Save%sTx(tx *sql.Tx, v %s) (%s, error) {\n", tName, tName, tName)
+			emitSaveBody("tx")
+			fmt.Fprintf(out, "}\n\n")
+		}
 
 		// Scan helper snippet
 		emitScan := func(rowExpr string, indent string) {
@@ -245,9 +281,13 @@ func emitStores(out *bytes.Buffer, f *parser.File, typeSet map[string]*parser.Ty
 		}
 
 		// 3. Get<Type>(id int) (<Type>, error)
-		if hasID {
-			fmt.Fprintf(out, "func Get%s(id int) (%s, error) {\n\treturn get%sQ(%s, id)\n}\n\n", tName, tName, tName, db)
-			fmt.Fprintf(out, "func Get%sTx(tx *sql.Tx, id int) (%s, error) {\n\treturn get%sQ(tx, id)\n}\n\n", tName, tName, tName)
+		if wantGet || wantGetTx {
+			if wantGet {
+				fmt.Fprintf(out, "func Get%s(id int) (%s, error) {\n\treturn get%sQ(%s, id)\n}\n\n", tName, tName, tName, db)
+			}
+			if wantGetTx {
+				fmt.Fprintf(out, "func Get%sTx(tx *sql.Tx, id int) (%s, error) {\n\treturn get%sQ(tx, id)\n}\n\n", tName, tName, tName)
+			}
 			fmt.Fprintf(out, "func get%sQ(x _densQuerier, id int) (%s, error) {\n\tvar v %s\n", tName, tName, tName)
 			fmt.Fprintf(out, "\trow := x.QueryRow(%q, id)\n", fmt.Sprintf("SELECT %s FROM %s WHERE id=%s", strings.Join(allCols, ", "), tbl, ph(1)))
 			emitScan("row", "\t")
@@ -255,55 +295,73 @@ func emitStores(out *bytes.Buffer, f *parser.File, typeSet map[string]*parser.Ty
 		}
 
 		// 4. List<Type>(whereSQL string, args ...any) ([]<Type>, error)
-		fmt.Fprintf(out, "func List%s(whereSQL string, args ...any) ([]%s, error) {\n\treturn list%sQ(%s, whereSQL, args...)\n}\n\n", tName, tName, tName, db)
-		fmt.Fprintf(out, "func List%sTx(tx *sql.Tx, whereSQL string, args ...any) ([]%s, error) {\n\treturn list%sQ(tx, whereSQL, args...)\n}\n\n", tName, tName, tName)
-		fmt.Fprintf(out, "func list%sQ(x _densQuerier, whereSQL string, args ...any) ([]%s, error) {\n", tName, tName)
-		fmt.Fprintf(out, "\tq := %q\n", fmt.Sprintf("SELECT %s FROM %s", strings.Join(allCols, ", "), tbl))
-		fmt.Fprintf(out, "\tw := strings.TrimSpace(whereSQL)\n")
-		out.WriteString(pgw("w"))
-		fmt.Fprintf(out, "\tif w == \"\" {\n")
-		if hasID {
-			fmt.Fprintf(out, "\t\tq += \" ORDER BY id DESC\"\n")
+		if wantList || wantListTx {
+			if wantList {
+				fmt.Fprintf(out, "func List%s(whereSQL string, args ...any) ([]%s, error) {\n\treturn list%sQ(%s, whereSQL, args...)\n}\n\n", tName, tName, tName, db)
+			}
+			if wantListTx {
+				fmt.Fprintf(out, "func List%sTx(tx *sql.Tx, whereSQL string, args ...any) ([]%s, error) {\n\treturn list%sQ(tx, whereSQL, args...)\n}\n\n", tName, tName, tName)
+			}
+			fmt.Fprintf(out, "func list%sQ(x _densQuerier, whereSQL string, args ...any) ([]%s, error) {\n", tName, tName)
+			fmt.Fprintf(out, "\tq := %q\n", fmt.Sprintf("SELECT %s FROM %s", strings.Join(allCols, ", "), tbl))
+			fmt.Fprintf(out, "\tw := strings.TrimSpace(whereSQL)\n")
+			out.WriteString(pgw("w"))
+			fmt.Fprintf(out, "\tif w == \"\" {\n")
+			if hasID {
+				fmt.Fprintf(out, "\t\tq += \" ORDER BY id DESC\"\n")
+			}
+			fmt.Fprintf(out, "\t} else if strings.HasPrefix(strings.ToUpper(w), \"ORDER BY\") {\n\t\tq += \" \" + w\n\t} else {\n\t\tq += \" WHERE \" + w\n\t}\n")
+			fmt.Fprintf(out, "\trows, err := x.Query(q, args...)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\tdefer rows.Close()\n")
+			fmt.Fprintf(out, "\tout := make([]%s, 0)\n\tfor rows.Next() {\n\t\tvar v %s\n", tName, tName)
+			emitScan("rows", "\t\t")
+			fmt.Fprintf(out, "\t\tout = append(out, v)\n\t}\n\treturn out, nil\n}\n\n")
 		}
-		fmt.Fprintf(out, "\t} else if strings.HasPrefix(strings.ToUpper(w), \"ORDER BY\") {\n\t\tq += \" \" + w\n\t} else {\n\t\tq += \" WHERE \" + w\n\t}\n")
-		fmt.Fprintf(out, "\trows, err := x.Query(q, args...)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\tdefer rows.Close()\n")
-		fmt.Fprintf(out, "\tout := make([]%s, 0)\n\tfor rows.Next() {\n\t\tvar v %s\n", tName, tName)
-		emitScan("rows", "\t\t")
-		fmt.Fprintf(out, "\t\tout = append(out, v)\n\t}\n\treturn out, nil\n}\n\n")
 
 		// 4b. Page<Type>(whereSQL string, limit, offset int, args ...any) ([]<Type>, int, error)
-		fmt.Fprintf(out, "func Page%s(whereSQL string, limit, offset int, args ...any) ([]%s, int, error) {\n", tName, tName)
-		fmt.Fprintf(out, "\tif limit <= 0 {\n\t\tlimit = 50\n\t}\n\tif offset < 0 {\n\t\toffset = 0\n\t}\n")
-		fmt.Fprintf(out, "\tw := strings.TrimSpace(whereSQL)\n\tcountWhere := w\n")
-		fmt.Fprintf(out, "\tif idx := strings.Index(strings.ToUpper(countWhere), \"ORDER BY\"); idx >= 0 {\n\t\tcountWhere = strings.TrimSpace(countWhere[:idx])\n\t}\n")
-		fmt.Fprintf(out, "\ttot, err := Count%s(countWhere, args...)\n\tif err != nil {\n\t\treturn nil, 0, err\n\t}\n", tName)
-		fmt.Fprintf(out, "\tif w == \"\" {\n")
-		if hasID {
-			fmt.Fprintf(out, "\t\tw = fmt.Sprintf(\"ORDER BY id DESC LIMIT %%d OFFSET %%d\", limit, offset)\n")
-		} else {
-			fmt.Fprintf(out, "\t\tw = fmt.Sprintf(\"LIMIT %%d OFFSET %%d\", limit, offset)\n")
+		if wantPage {
+			fmt.Fprintf(out, "func Page%s(whereSQL string, limit, offset int, args ...any) ([]%s, int, error) {\n", tName, tName)
+			fmt.Fprintf(out, "\tif limit <= 0 {\n\t\tlimit = 50\n\t}\n\tif offset < 0 {\n\t\toffset = 0\n\t}\n")
+			fmt.Fprintf(out, "\tw := strings.TrimSpace(whereSQL)\n\tcountWhere := w\n")
+			fmt.Fprintf(out, "\tif idx := strings.Index(strings.ToUpper(countWhere), \"ORDER BY\"); idx >= 0 {\n\t\tcountWhere = strings.TrimSpace(countWhere[:idx])\n\t}\n")
+			fmt.Fprintf(out, "\ttot, err := Count%s(countWhere, args...)\n\tif err != nil {\n\t\treturn nil, 0, err\n\t}\n", tName)
+			fmt.Fprintf(out, "\tif w == \"\" {\n")
+			if hasID {
+				fmt.Fprintf(out, "\t\tw = fmt.Sprintf(\"ORDER BY id DESC LIMIT %%d OFFSET %%d\", limit, offset)\n")
+			} else {
+				fmt.Fprintf(out, "\t\tw = fmt.Sprintf(\"LIMIT %%d OFFSET %%d\", limit, offset)\n")
+			}
+			fmt.Fprintf(out, "\t} else {\n\t\tw = fmt.Sprintf(\"%%s LIMIT %%d OFFSET %%d\", w, limit, offset)\n\t}\n")
+			fmt.Fprintf(out, "\titems, err := List%s(w, args...)\n\treturn items, tot, err\n}\n\n", tName)
 		}
-		fmt.Fprintf(out, "\t} else {\n\t\tw = fmt.Sprintf(\"%%s LIMIT %%d OFFSET %%d\", w, limit, offset)\n\t}\n")
-		fmt.Fprintf(out, "\titems, err := List%s(w, args...)\n\treturn items, tot, err\n}\n\n", tName)
 
 		// 5a. Delete<Type>(id int) error + 5b. Delete<Type>Tx(tx *sql.Tx, id int) error
-		if hasID {
+		if wantDel || wantDelTx {
 			delSQL := fmt.Sprintf("DELETE FROM %s WHERE id=%s", tbl, ph(1))
-			fmt.Fprintf(out, "func Delete%s(id int) error {\n\t_, err := %s.Exec(%q, id)\n\treturn err\n}\n\n", tName, db, delSQL)
-			fmt.Fprintf(out, "func Delete%sTx(tx *sql.Tx, id int) error {\n\t_, err := tx.Exec(%q, id)\n\treturn err\n}\n\n", tName, delSQL)
+			if wantDel {
+				fmt.Fprintf(out, "func Delete%s(id int) error {\n\t_, err := %s.Exec(%q, id)\n\treturn err\n}\n\n", tName, db, delSQL)
+			}
+			if wantDelTx {
+				fmt.Fprintf(out, "func Delete%sTx(tx *sql.Tx, id int) error {\n\t_, err := tx.Exec(%q, id)\n\treturn err\n}\n\n", tName, delSQL)
+			}
 		}
 
 		// 6. Count<Type>(whereSQL string, args ...any) (int, error)
-		fmt.Fprintf(out, "func Count%s(whereSQL string, args ...any) (int, error) {\n\treturn count%sQ(%s, whereSQL, args...)\n}\n\n", tName, tName, db)
-		fmt.Fprintf(out, "func Count%sTx(tx *sql.Tx, whereSQL string, args ...any) (int, error) {\n\treturn count%sQ(tx, whereSQL, args...)\n}\n\n", tName, tName)
-		fmt.Fprintf(out, "func count%sQ(x _densQuerier, whereSQL string, args ...any) (int, error) {\n", tName)
-		fmt.Fprintf(out, "\tq := %q\n", fmt.Sprintf("SELECT COUNT(*) FROM %s", tbl))
-		fmt.Fprintf(out, "\tif w := strings.TrimSpace(whereSQL); w != \"\" {\n")
-		if isPG {
-			fmt.Fprintf(out, "\t\tw = _pgPlaceholders(w)\n")
+		if wantCount || wantCountTx {
+			if wantCount {
+				fmt.Fprintf(out, "func Count%s(whereSQL string, args ...any) (int, error) {\n\treturn count%sQ(%s, whereSQL, args...)\n}\n\n", tName, tName, db)
+			}
+			if wantCountTx {
+				fmt.Fprintf(out, "func Count%sTx(tx *sql.Tx, whereSQL string, args ...any) (int, error) {\n\treturn count%sQ(tx, whereSQL, args...)\n}\n\n", tName, tName)
+			}
+			fmt.Fprintf(out, "func count%sQ(x _densQuerier, whereSQL string, args ...any) (int, error) {\n", tName)
+			fmt.Fprintf(out, "\tq := %q\n", fmt.Sprintf("SELECT COUNT(*) FROM %s", tbl))
+			fmt.Fprintf(out, "\tif w := strings.TrimSpace(whereSQL); w != \"\" {\n")
+			if isPG {
+				fmt.Fprintf(out, "\t\tw = _pgPlaceholders(w)\n")
+			}
+			fmt.Fprintf(out, "\t\tq += \" WHERE \" + w\n\t}\n")
+			fmt.Fprintf(out, "\tvar c int\n\terr := x.QueryRow(q, args...).Scan(&c)\n\treturn c, err\n}\n\n")
 		}
-		fmt.Fprintf(out, "\t\tq += \" WHERE \" + w\n\t}\n")
-		fmt.Fprintf(out, "\tvar c int\n\terr := x.QueryRow(q, args...).Scan(&c)\n\treturn c, err\n}\n\n")
 	}
 	return nil
 }

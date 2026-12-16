@@ -23,7 +23,7 @@ pip install boto3 munch isodate requests pytz httplib2 lxml pytest
 bench/run_s3tests.sh
 ```
 
-`dens emit .` prints the generated Go (~6,310 lines of standard `gofmt` Go).
+`dens emit .` prints the generated Go (~3,550 lines of standard `gofmt` Go, plus 1,472 `//line` source-map comments).
 
 ## Layout
 

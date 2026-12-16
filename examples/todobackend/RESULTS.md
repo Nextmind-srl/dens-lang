@@ -29,7 +29,7 @@ nothing new: it is the `ctx.Out` and `HTTP OPTIONS` added for the Petstore examp
 
 ## Size
 
-Code only, tests excluded: 91 non-blank lines, 792 tokens (`cl100k_base`); the generated Go is about 1,280 lines.
+Code only, tests excluded: 91 non-blank lines, 792 tokens (`cl100k_base`); the generated Go is about 740 non-blank lines of code (plus 64 `//line` source-map comments).
 There is no Go or Python version of this example, so there is **no size comparison** here.
 
 ## Limits

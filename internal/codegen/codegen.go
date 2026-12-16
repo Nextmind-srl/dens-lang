@@ -485,17 +485,92 @@ func Generate(f *parser.File) (*Output, error) {
 	if len(f.HTTPRtes) > 0 {
 		addImp("net/http")
 		addImp("encoding/json")
+		addImp("bytes")
+		addImp("fmt")
+		addImp("io")
+		addImp("strconv")
+		anyLock := false
 		for _, hr := range f.HTTPRtes {
 			if hr.Lock {
-				addImp("sync")
-				fmt.Fprintf(&body, "// _densHTTPMu serializes routes declared with [lock] (GET = shared read lock, others = exclusive).\nvar _densHTTPMu sync.RWMutex\n\n")
+				anyLock = true
 				break
 			}
 		}
+		usesForm := false
+		for _, fn := range f.Funcs {
+			for _, bl := range fn.Body {
+				if strings.Contains(bl.Text, ".Form") {
+					usesForm = true
+					break
+				}
+			}
+		}
+		if !usesForm {
+			for _, ts := range f.Tests {
+				for _, ch := range ts.Cases {
+					if strings.Contains(ch.Text, ".Form") {
+						usesForm = true
+						break
+					}
+				}
+			}
+		}
+		if anyLock {
+			addImp("sync")
+			fmt.Fprintf(&body, "// _densHTTPMu serializes routes declared with [lock] (GET/HEAD = shared read lock, others = exclusive).\nvar _densHTTPMu sync.RWMutex\n\n")
+		}
+		// Emit one shared HTTP route dispatcher instead of repeating auth/ctx/response boilerplate per route.
+		fmt.Fprintf(&body, "type _densRoute struct {\n\tmethod      string\n\tcontentType string\n\taudit       string\n\troles       []string\n\tpathParams  []string\n\tstatus      int\n\tisRaw       bool\n\tlock        bool\n\tstream      bool\n\tneedCtx     bool\n}\n\n")
+		fmt.Fprintf(&body, "func _densHandler(rt _densRoute, fn func(ReqCtx, *http.Request) (any, error)) http.HandlerFunc {\n")
+		fmt.Fprintf(&body, "\treturn func(w http.ResponseWriter, r *http.Request) {\n")
+		fmt.Fprintf(&body, "\t\tct := rt.contentType\n\t\tif ct == \"\" {\n\t\t\tct = \"application/json\"\n\t\t}\n\t\tw.Header().Set(\"Content-Type\", ct)\n")
+		if anyLock {
+			fmt.Fprintf(&body, "\t\tif rt.lock {\n\t\t\tif rt.method == \"GET\" || rt.method == \"HEAD\" {\n\t\t\t\t_densHTTPMu.RLock()\n\t\t\t\tdefer _densHTTPMu.RUnlock()\n\t\t\t} else {\n\t\t\t\t_densHTTPMu.Lock()\n\t\t\t\tdefer _densHTTPMu.Unlock()\n\t\t\t}\n\t\t}\n")
+		}
+		fmt.Fprintf(&body, "\t\tvar _ctx ReqCtx\n")
+		fmt.Fprintf(&body, "\t\tif rt.needCtx {\n")
+		fmt.Fprintf(&body, "\t\t\tif len(rt.roles) > 0 {\n")
+		fmt.Fprintf(&body, "\t\t\t\t_authCtx, _authErr := AuthResolver(r)\n\t\t\t\tif _authErr != nil {\n")
+		fmt.Fprintf(&body, "\t\t\t\t\tif rt.audit != \"\" {\n\t\t\t\t\t\tAuditHook(ReqCtx{}, rt.audit, r.Method, r.URL.Path, http.StatusUnauthorized, _authErr.Error())\n\t\t\t\t\t}\n")
+		fmt.Fprintf(&body, "\t\t\t\t\tw.WriteHeader(http.StatusUnauthorized)\n\t\t\t\t\t_ = json.NewEncoder(w).Encode(HTTPErrorBody(http.StatusUnauthorized, _authErr.Error()))\n\t\t\t\t\treturn\n\t\t\t\t}\n")
+		fmt.Fprintf(&body, "\t\t\t\tif !_roleAllowed(_authCtx.Role, rt.roles) {\n")
+		fmt.Fprintf(&body, "\t\t\t\t\tif rt.audit != \"\" {\n\t\t\t\t\t\tAuditHook(_authCtx, rt.audit, r.Method, r.URL.Path, http.StatusForbidden, \"forbidden\")\n\t\t\t\t\t}\n")
+		fmt.Fprintf(&body, "\t\t\t\t\tw.WriteHeader(http.StatusForbidden)\n\t\t\t\t\t_ = json.NewEncoder(w).Encode(HTTPErrorBody(http.StatusForbidden, \"forbidden\"))\n\t\t\t\t\treturn\n\t\t\t\t}\n")
+		fmt.Fprintf(&body, "\t\t\t\t_ctx = _authCtx\n")
+		fmt.Fprintf(&body, "\t\t\t} else if _ac, _ae := AuthResolver(r); _ae == nil {\n\t\t\t\t_ctx = _ac\n\t\t\t}\n")
+		fmt.Fprintf(&body, "\t\t\t_ctx.Method = r.Method\n\t\t\t_ctx.Path = r.URL.EscapedPath()\n\t\t\t_ctx.RawQuery = r.URL.RawQuery\n\t\t\t_ctx.Params = map[string]string{}\n\t\t\t_ctx.Query = map[string]string{}\n\t\t\t_ctx.Headers = map[string]string{}\n\t\t\t_ctx.Out = map[string]string{}\n\t\t\t_ctx.QueryAll = map[string][]string(r.URL.Query())\n")
+		fmt.Fprintf(&body, "\t\t\tfor _, _pn := range rt.pathParams {\n\t\t\t\t_ctx.Params[_pn] = r.PathValue(_pn)\n\t\t\t}\n")
+		fmt.Fprintf(&body, "\t\t\tfor _qk, _qv := range r.URL.Query() {\n\t\t\t\tif len(_qv) > 0 {\n\t\t\t\t\t_ctx.Query[_qk] = _qv[0]\n\t\t\t\t}\n\t\t\t}\n")
+		if usesForm {
+			fmt.Fprintf(&body, "\t\t\tif rt.stream {\n\t\t\t\t_ctx.BodyReader = r.Body\n\t\t\t} else {\n\t\t\t\t_rawBody, _ := io.ReadAll(r.Body)\n\t\t\t\t_ctx.Body = string(_rawBody)\n\t\t\t\t_ctx.Form, _ctx.FormAll = _parseForm(r.Header.Get(\"Content-Type\"), _rawBody)\n\t\t\t\tr.Body = io.NopCloser(bytes.NewReader(_rawBody))\n\t\t\t\t_ctx.BodyReader = r.Body\n\t\t\t}\n")
+		} else {
+			fmt.Fprintf(&body, "\t\t\tif rt.stream {\n\t\t\t\t_ctx.BodyReader = r.Body\n\t\t\t} else {\n\t\t\t\t_rawBody, _ := io.ReadAll(r.Body)\n\t\t\t\t_ctx.Body = string(_rawBody)\n\t\t\t\tr.Body = io.NopCloser(bytes.NewReader(_rawBody))\n\t\t\t\t_ctx.BodyReader = r.Body\n\t\t\t}\n")
+		}
+		fmt.Fprintf(&body, "\t\t\tfor _hk, _hv := range r.Header {\n\t\t\t\tif len(_hv) > 0 {\n\t\t\t\t\t_ctx.Headers[_hk] = _hv[0]\n\t\t\t\t}\n\t\t\t}\n\t\t\t_ctx.Headers[\"Host\"] = r.Host\n")
+		fmt.Fprintf(&body, "\t\t}\n")
+		fmt.Fprintf(&body, "\t\tres, err := fn(_ctx, r)\n")
+		fmt.Fprintf(&body, "\t\tif err != nil {\n")
+		fmt.Fprintf(&body, "\t\t\t_code := _httpErrStatus(err)\n")
+		fmt.Fprintf(&body, "\t\t\tvar _eb any\n")
+		fmt.Fprintf(&body, "\t\t\tif rt.method != \"HEAD\" {\n\t\t\t\tif rt.needCtx {\n\t\t\t\t\t_eb = _errBody(_ctx, _code, err.Error())\n\t\t\t\t} else {\n\t\t\t\t\t_eb = HTTPErrorBody(_code, err.Error())\n\t\t\t\t}\n\t\t\t}\n")
+		fmt.Fprintf(&body, "\t\t\tif rt.needCtx {\n\t\t\t\t_setOutHeaders(w, _ctx.Out)\n\t\t\t}\n")
+		fmt.Fprintf(&body, "\t\t\tif rt.audit != \"\" {\n\t\t\t\tAuditHook(_ctx, rt.audit, r.Method, r.URL.Path, _code, err.Error())\n\t\t\t}\n")
+		fmt.Fprintf(&body, "\t\t\tw.WriteHeader(_code)\n")
+		fmt.Fprintf(&body, "\t\t\tif rt.method == \"HEAD\" {\n\t\t\t\treturn\n\t\t\t}\n")
+		fmt.Fprintf(&body, "\t\t\tif rt.isRaw {\n\t\t\t\tif _es, _ok := _eb.(string); _ok {\n\t\t\t\t\t_, _ = fmt.Fprint(w, _es)\n\t\t\t\t\treturn\n\t\t\t\t}\n\t\t\t}\n")
+		fmt.Fprintf(&body, "\t\t\t_ = json.NewEncoder(w).Encode(_eb)\n\t\t\treturn\n\t\t}\n")
+		fmt.Fprintf(&body, "\t\tif rt.needCtx {\n\t\t\t_setOutHeaders(w, _ctx.Out)\n\t\t}\n")
+		fmt.Fprintf(&body, "\t\tif rt.audit != \"\" {\n\t\t\tAuditHook(_ctx, rt.audit, r.Method, r.URL.Path, http.StatusOK, \"\")\n\t\t}\n")
+		fmt.Fprintf(&body, "\t\t_st := rt.status\n\t\tif _st == 0 {\n\t\t\t_st = http.StatusOK\n\t\t}\n")
+		fmt.Fprintf(&body, "\t\tif rt.needCtx {\n\t\t\tif _sv, _ok := _ctx.Out[\":status\"]; _ok {\n\t\t\t\tif _sn, _se := strconv.Atoi(_sv); _se == nil && _sn > 0 {\n\t\t\t\t\t_st = _sn\n\t\t\t\t}\n\t\t\t}\n\t\t}\n")
+		fmt.Fprintf(&body, "\t\tif rt.method == \"HEAD\" || _st == 204 || _st == 304 {\n\t\t\t_ = res\n\t\t\tw.WriteHeader(_st)\n\t\t\treturn\n\t\t}\n")
+		fmt.Fprintf(&body, "\t\tif _st != http.StatusOK {\n\t\t\tw.WriteHeader(_st)\n\t\t}\n")
+		fmt.Fprintf(&body, "\t\tif rt.isRaw {\n\t\t\tif res != nil {\n\t\t\t\tswitch _rv := res.(type) {\n\t\t\t\tcase io.ReadCloser:\n\t\t\t\t\tdefer _rv.Close()\n\t\t\t\t\t_, _ = io.Copy(w, _rv)\n\t\t\t\tcase io.Reader:\n\t\t\t\t\t_, _ = io.Copy(w, _rv)\n\t\t\t\tcase []byte:\n\t\t\t\t\t_, _ = w.Write(_rv)\n\t\t\t\tdefault:\n\t\t\t\t\t_, _ = fmt.Fprint(w, _rv)\n\t\t\t\t}\n\t\t\t}\n\t\t\treturn\n\t\t}\n")
+		fmt.Fprintf(&body, "\t\t_ = json.NewEncoder(w).Encode(res)\n\t}\n}\n\n")
+
 		fmt.Fprintf(&body, "func RegisterRoutes(mux *http.ServeMux) {\n")
 		for _, hr := range f.HTTPRtes {
 			hFn := funcSet[hr.Handler]
-			// Convert `:param` segments into Go 1.22+ `{param}` path patterns
 			var pathParams []string
 			segs := strings.Split(hr.Path, "/")
 			for idx, seg := range segs {
@@ -507,24 +582,6 @@ func Generate(f *parser.File) (*Output, error) {
 				}
 			}
 			goPattern := hr.Method + " " + strings.Join(segs, "/")
-			fmt.Fprintf(&body, "\tmux.HandleFunc(%q, func(w http.ResponseWriter, r *http.Request) {\n", goPattern)
-
-			ct := "application/json"
-			isRaw := false
-			if hr.ContentType != "" {
-				ct = hr.ContentType
-				isRaw = true
-				addImp("fmt")
-			}
-			fmt.Fprintf(&body, "\t\tw.Header().Set(\"Content-Type\", %q)\n", ct)
-			if hr.Lock {
-				if hr.Method == "GET" || hr.Method == "HEAD" {
-					fmt.Fprintf(&body, "\t\t_densHTTPMu.RLock()\n\t\tdefer _densHTTPMu.RUnlock()\n")
-				} else {
-					fmt.Fprintf(&body, "\t\t_densHTTPMu.Lock()\n\t\tdefer _densHTTPMu.Unlock()\n")
-				}
-			}
-
 			needCtx := len(hr.AuthRoles) > 0 || hr.AuditAction != ""
 			if hFn != nil {
 				for _, p := range hFn.Params {
@@ -533,121 +590,42 @@ func Generate(f *parser.File) (*Output, error) {
 					}
 				}
 			}
+			var fields []string
+			fields = append(fields, fmt.Sprintf("method: %q", hr.Method))
+			if hr.ContentType != "" {
+				fields = append(fields, fmt.Sprintf("contentType: %q, isRaw: true", hr.ContentType))
+			}
+			if hr.AuditAction != "" {
+				fields = append(fields, fmt.Sprintf("audit: %q", hr.AuditAction))
+			}
+			if len(hr.AuthRoles) > 0 {
+				qr := make([]string, len(hr.AuthRoles))
+				for ri, rl := range hr.AuthRoles {
+					qr[ri] = strconv.Quote(rl)
+				}
+				fields = append(fields, fmt.Sprintf("roles: []string{%s}", strings.Join(qr, ", ")))
+			}
+			if len(pathParams) > 0 {
+				qp := make([]string, len(pathParams))
+				for pi, pn := range pathParams {
+					qp[pi] = strconv.Quote(pn)
+				}
+				fields = append(fields, fmt.Sprintf("pathParams: []string{%s}", strings.Join(qp, ", ")))
+			}
+			if hr.Status != 0 {
+				fields = append(fields, fmt.Sprintf("status: %d", hr.Status))
+			}
+			if hr.Lock {
+				fields = append(fields, "lock: true")
+			}
+			if hr.Stream {
+				fields = append(fields, "stream: true")
+			}
 			if needCtx {
-				fmt.Fprintf(&body, "\t\tvar _ctx ReqCtx\n")
-				if len(hr.AuthRoles) > 0 {
-					fmt.Fprintf(&body, "\t\t_authCtx, _authErr := AuthResolver(r)\n\t\tif _authErr != nil {\n")
-					if hr.AuditAction != "" {
-						fmt.Fprintf(&body, "\t\t\tAuditHook(ReqCtx{}, %q, r.Method, r.URL.Path, http.StatusUnauthorized, _authErr.Error())\n", hr.AuditAction)
-					}
-					fmt.Fprintf(&body, "\t\t\tw.WriteHeader(http.StatusUnauthorized)\n\t\t\t_ = json.NewEncoder(w).Encode(HTTPErrorBody(http.StatusUnauthorized, _authErr.Error()))\n\t\t\treturn\n\t\t}\n")
-					quotedRoles := make([]string, len(hr.AuthRoles))
-					for ri, rl := range hr.AuthRoles {
-						quotedRoles[ri] = strconv.Quote(rl)
-					}
-					fmt.Fprintf(&body, "\t\tif !_roleAllowed(_authCtx.Role, []string{%s}) {\n", strings.Join(quotedRoles, ", "))
-					if hr.AuditAction != "" {
-						fmt.Fprintf(&body, "\t\t\tAuditHook(_authCtx, %q, r.Method, r.URL.Path, http.StatusForbidden, \"forbidden\")\n", hr.AuditAction)
-					}
-					fmt.Fprintf(&body, "\t\t\tw.WriteHeader(http.StatusForbidden)\n\t\t\t_ = json.NewEncoder(w).Encode(HTTPErrorBody(http.StatusForbidden, \"forbidden\"))\n\t\t\treturn\n\t\t}\n")
-					fmt.Fprintf(&body, "\t\t_ctx = _authCtx\n")
-				} else {
-					fmt.Fprintf(&body, "\t\tif _ac, _ae := AuthResolver(r); _ae == nil {\n\t\t\t_ctx = _ac\n\t\t}\n")
-				}
-				fmt.Fprintf(&body, "\t\t_ctx.Method = r.Method\n\t\t_ctx.Path = r.URL.EscapedPath()\n\t\t_ctx.RawQuery = r.URL.RawQuery\n\t\t_ctx.Params = map[string]string{}\n\t\t_ctx.Query = map[string]string{}\n\t\t_ctx.Headers = map[string]string{}\n\t\t_ctx.Out = map[string]string{}\n\t\t_ctx.QueryAll = map[string][]string(r.URL.Query())\n")
-				for _, pn := range pathParams {
-					fmt.Fprintf(&body, "\t\t_ctx.Params[%q] = r.PathValue(%q)\n", pn, pn)
-				}
-				fmt.Fprintf(&body, "\t\tfor _qk, _qv := range r.URL.Query() {\n\t\t\tif len(_qv) > 0 {\n\t\t\t\t_ctx.Query[_qk] = _qv[0]\n\t\t\t}\n\t\t}\n")
-				addImp("io")
-				if hr.Stream {
-					fmt.Fprintf(&body, "\t\t_ctx.BodyReader = r.Body\n")
-				} else {
-					addImp("bytes")
-					fmt.Fprintf(&body, "\t\t_rawBody, _ := io.ReadAll(r.Body)\n\t\t_ctx.Body = string(_rawBody)\n\t\t_ctx.Form, _ctx.FormAll = _parseForm(r.Header.Get(\"Content-Type\"), _rawBody)\n\t\tr.Body = io.NopCloser(bytes.NewReader(_rawBody))\n\t\t_ctx.BodyReader = r.Body\n")
-				}
-				fmt.Fprintf(&body, "\t\tfor _hk, _hv := range r.Header {\n\t\t\tif len(_hv) > 0 {\n\t\t\t\t_ctx.Headers[_hk] = _hv[0]\n\t\t\t}\n\t\t}\n\t\t_ctx.Headers[\"Host\"] = r.Host\n")
+				fields = append(fields, "needCtx: true")
 			}
 
-			writeErr := func(statusExpr, msgExpr string) {
-				ebExpr := fmt.Sprintf("HTTPErrorBody(%s, %s)", statusExpr, msgExpr)
-				if needCtx {
-					// the body is built first so HTTPErrorBodyCtx may still add response headers (e.g. a request id)
-					ebExpr = fmt.Sprintf("_errBody(_ctx, %s, %s)", statusExpr, msgExpr)
-				}
-				if hr.Method != "HEAD" {
-					fmt.Fprintf(&body, "\t\t\t_eb := %s\n", ebExpr)
-				}
-				if needCtx {
-					fmt.Fprintf(&body, "\t\t\t_setOutHeaders(w, _ctx.Out)\n")
-				}
-				if hr.AuditAction != "" {
-					fmt.Fprintf(&body, "\t\t\tAuditHook(_ctx, %q, r.Method, r.URL.Path, %s, %s)\n", hr.AuditAction, statusExpr, msgExpr)
-				}
-				if hr.Method == "HEAD" {
-					fmt.Fprintf(&body, "\t\t\tw.WriteHeader(%s)\n\t\t\treturn\n", statusExpr)
-				} else if isRaw {
-					fmt.Fprintf(&body, "\t\t\tw.WriteHeader(%s)\n\t\t\tif _es, _ok := _eb.(string); _ok {\n\t\t\t\t_, _ = fmt.Fprint(w, _es)\n\t\t\t} else {\n\t\t\t\t_ = json.NewEncoder(w).Encode(_eb)\n\t\t\t}\n\t\t\treturn\n", statusExpr)
-				} else {
-					fmt.Fprintf(&body, "\t\t\tw.WriteHeader(%s)\n\t\t\t_ = json.NewEncoder(w).Encode(_eb)\n\t\t\treturn\n", statusExpr)
-				}
-			}
-			writeResp := func() {
-				if needCtx {
-					fmt.Fprintf(&body, "\t\t_setOutHeaders(w, _ctx.Out)\n")
-				}
-				if hr.AuditAction != "" {
-					fmt.Fprintf(&body, "\t\tAuditHook(_ctx, %q, r.Method, r.URL.Path, http.StatusOK, \"\")\n", hr.AuditAction)
-				}
-				if hr.Method == "HEAD" {
-					defSt := hr.Status
-					if defSt == 0 {
-						defSt = 200
-					}
-					if needCtx {
-						addImp("strconv")
-						fmt.Fprintf(&body, "\t\t_ = res\n\t\t_st := %d\n\t\tif _sv, _ok := _ctx.Out[\":status\"]; _ok {\n\t\t\tif _sn, _se := strconv.Atoi(_sv); _se == nil && _sn > 0 {\n\t\t\t\t_st = _sn\n\t\t\t}\n\t\t}\n\t\tw.WriteHeader(_st)\n", defSt)
-					} else {
-						fmt.Fprintf(&body, "\t\t_ = res\n\t\tw.WriteHeader(%d)\n", defSt)
-					}
-					return
-				}
-				if hr.Status == 204 {
-					fmt.Fprintf(&body, "\t\t_ = res\n\t\tw.WriteHeader(http.StatusNoContent)\n")
-					return
-				}
-				defSt := hr.Status
-				if defSt == 0 {
-					defSt = 200
-				}
-				if needCtx {
-					addImp("strconv")
-					fmt.Fprintf(&body, "\t\t_st := %d\n\t\tif _sv, _ok := _ctx.Out[\":status\"]; _ok {\n\t\t\tif _sn, _se := strconv.Atoi(_sv); _se == nil && _sn > 0 {\n\t\t\t\t_st = _sn\n\t\t\t}\n\t\t}\n\t\tif _st == 204 || _st == 304 {\n\t\t\t_ = res\n\t\t\tw.WriteHeader(_st)\n\t\t\treturn\n\t\t}\n\t\tif _st != 200 {\n\t\t\tw.WriteHeader(_st)\n\t\t}\n", defSt)
-				} else if hr.Status != 0 && hr.Status != 200 {
-					fmt.Fprintf(&body, "\t\tw.WriteHeader(%d)\n", hr.Status)
-				}
-				if isRaw {
-					addImp("io")
-					fmt.Fprintf(&body, "\t\tif res != nil {\n\t\t\tswitch _rv := res.(type) {\n\t\t\tcase io.ReadCloser:\n\t\t\t\tdefer _rv.Close()\n\t\t\t\t_, _ = io.Copy(w, _rv)\n\t\t\tcase io.Reader:\n\t\t\t\t_, _ = io.Copy(w, _rv)\n\t\t\tcase []byte:\n\t\t\t\t_, _ = w.Write(_rv)\n\t\t\tdefault:\n\t\t\t\t_, _ = fmt.Fprint(w, _rv)\n\t\t\t}\n\t\t}\n")
-				} else {
-					fmt.Fprintf(&body, "\t\t_ = json.NewEncoder(w).Encode(res)\n")
-				}
-			}
-			errStatusFn := "http.StatusBadRequest"
-			if needCtx || strings.Contains(body.String(), "HTTPErr(") {
-				errStatusFn = "_httpErrStatus(err)"
-			}
-			emitCallAndRespond := func(callArgs string, hasErr bool) {
-				if hasErr {
-					fmt.Fprintf(&body, "\t\tres, err := %s(%s)\n\t\tif err != nil {\n", hr.Handler, callArgs)
-					writeErr(errStatusFn, "err.Error()")
-					fmt.Fprintf(&body, "\t\t}\n")
-					writeResp()
-				} else {
-					fmt.Fprintf(&body, "\t\tres := %s(%s)\n", hr.Handler, callArgs)
-					writeResp()
-				}
-			}
+			fmt.Fprintf(&body, "\tmux.HandleFunc(%q, _densHandler(_densRoute{%s}, func(_ctx ReqCtx, r *http.Request) (any, error) {\n", goPattern, strings.Join(fields, ", "))
 			emitParamDecode := func(p parser.ParamDecl) string {
 				pt, _ := goType(p.Type)
 				if pt == "string" && (hr.Method == "GET" || hr.Method == "DELETE" || len(pathParams) > 0) {
@@ -658,40 +636,44 @@ func Generate(f *parser.File) (*Output, error) {
 					}
 					return "param"
 				}
-				fmt.Fprintf(&body, "\t\tvar req %s\n\t\tif err := json.NewDecoder(r.Body).Decode(&req); err != nil {\n", pt)
-				writeErr("http.StatusBadRequest", `"invalid JSON"`)
-				fmt.Fprintf(&body, "\t\t}\n")
+				fmt.Fprintf(&body, "\t\tvar req %s\n\t\tif err := json.NewDecoder(r.Body).Decode(&req); err != nil {\n\t\t\treturn nil, HTTPErr(http.StatusBadRequest, \"invalid JSON\")\n\t\t}\n", pt)
 				if _, isStruct := typeSet[pt]; isStruct {
-					fmt.Fprintf(&body, "\t\tif err := req.Validate(); err != nil {\n")
-					writeErr("http.StatusBadRequest", "err.Error()")
-					fmt.Fprintf(&body, "\t\t}\n")
+					fmt.Fprintf(&body, "\t\tif err := req.Validate(); err != nil {\n\t\t\treturn nil, HTTPErr(http.StatusBadRequest, err.Error())\n\t\t}\n")
 				}
 				return "req"
 			}
-
+			emitCall := func(callArgs string, hasErr bool) {
+				if hasErr {
+					fmt.Fprintf(&body, "\t\treturn %s(%s)\n", hr.Handler, callArgs)
+				} else {
+					fmt.Fprintf(&body, "\t\treturn %s(%s), nil\n", hr.Handler, callArgs)
+				}
+			}
 			if hFn != nil {
 				_, hasErr := goType(hFn.Return)
 				switch len(hFn.Params) {
 				case 0:
-					emitCallAndRespond("", hasErr)
+					emitCall("", hasErr)
 				case 1:
 					if hFn.Params[0].Type == "ReqCtx" {
-						emitCallAndRespond("_ctx", hasErr)
+						emitCall("_ctx", hasErr)
 					} else {
 						arg := emitParamDecode(hFn.Params[0])
-						emitCallAndRespond(arg, hasErr)
+						emitCall(arg, hasErr)
 					}
 				case 2:
 					if hFn.Params[0].Type == "ReqCtx" {
 						arg := emitParamDecode(hFn.Params[1])
-						emitCallAndRespond("_ctx, "+arg, hasErr)
+						emitCall("_ctx, "+arg, hasErr)
 					} else {
 						arg := emitParamDecode(hFn.Params[0])
-						emitCallAndRespond(arg+", _ctx", hasErr)
+						emitCall(arg+", _ctx", hasErr)
 					}
 				}
+			} else {
+				fmt.Fprintf(&body, "\t\treturn nil, nil\n")
 			}
-			fmt.Fprintf(&body, "\t})\n")
+			fmt.Fprintf(&body, "\t}))\n")
 		}
 		fmt.Fprintf(&body, "}\n\n")
 	}

@@ -1,0 +1,456 @@
+M main
+
+I database/sql,encoding/json,log,net/http,unicode/utf8
+USE _ "modernc.org/sqlite"
+
+FSM OrderStatus(created->paid|cancelled,paid->shipped|cancelled,shipped->delivered,delivered,cancelled) err="CONFLICT"
+FSM PaymentStatus(pending->authorized,authorized->captured|failed,captured->refunded,failed,refunded) err="CONFLICT"
+
+T Customer(id:i,name:s[nonempty],email:s[email]) err="VALIDATION"
+T Product(id:i,sku:s[nonempty],name:s[nonempty],price_cents:i[>0],stock:i[>=0]) err="VALIDATION"
+T OrderItem(product_id:i[>0],qty:i[>0],unit_price_cents:i) err="VALIDATION"
+T Order(id:i,customer_id:i[>0],items:[]OrderItem,total_cents:i,status:OrderStatus) err="VALIDATION"
+T Payment(id:i,order_id:i[>0],amount_cents:i[>0],status:PaymentStatus) err="VALIDATION"
+T PageParams(limit:i,offset:i)
+
+VAR db:*sql.DB
+
+STORE Customer in db as "customers"
+STORE Product in db as "products"
+STORE Order in db as "orders"
+STORE Payment in db as "payments"
+
+HTTP GET /health healthCheck
+HTTP POST /api/customers createCustomer [status=201]
+HTTP GET /api/customers listCustomers
+HTTP GET /api/customers/:id getCustomer
+HTTP PUT /api/customers/:id updateCustomer
+HTTP POST /api/products createProduct [status=201]
+HTTP GET /api/products listProducts
+HTTP GET /api/products/:id getProduct
+HTTP PUT /api/products/:id updateProduct
+HTTP POST /api/orders createOrder [status=201]
+HTTP GET /api/orders listOrders
+HTTP GET /api/orders/:id getOrder
+HTTP POST /api/orders/:id/transition transitionOrder
+HTTP POST /api/orders/:id/payments createPayment [status=201]
+HTTP GET /api/payments/:id getPayment
+HTTP POST /api/payments/:id/transition transitionPayment
+
+F main(){
+	port := os.Getenv("PORT") ?? "8080"
+	dbPath := os.Getenv("DB_PATH") ?? "orders.db"
+	initDB(dbPath) !! e => log.Fatal(e)
+	mux := http.NewServeMux()
+	RegisterRoutes(mux)
+	log.Fatal(http.ListenAndServe(":"+port, mux))
+}
+
+F initDB(dbPath:s)->?{
+	d := sql.Open("sqlite", dbPath+"?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)")!
+	d.SetMaxOpenConns(1)
+	db = d
+	InitCustomerTable()!
+	InitProductTable()!
+	InitOrderTable()!
+	InitPaymentTable()!
+	_ = db.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_customers_email ON customers(email)")!
+	_ = db.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_products_sku ON products(sku)")!
+	R nil
+}
+
+F getAPIKey(ctx:ReqCtx)->s{
+	for k, v := range ctx.Headers {
+		R strings.EqualFold(k, "X-API-Key") => v
+	}
+	R ""
+}
+
+F requireAuth(ctx:ReqCtx,adminOnly:b)->?{
+	key := getAPIKey(ctx)
+	role := ? key == "admin-key-1" => "admin" | key == "customer-key-1" => "customer" | _ => ""
+	FAIL role == "" 401 "unauthorized: missing or invalid API key"
+	FAIL adminOnly && role != "admin" 403 "forbidden: admin role required"
+	R nil
+}
+
+F parseID(raw:s)->?i{
+	id, err := strconv.Atoi(raw)
+	FAIL err != nil || id <= 0 400 "invalid id parameter"
+	R id
+}
+
+F parseJSONObj(body:s)->?map[string]any{
+	FAIL strings.TrimSpace(body) == "" 400 "request body is required"
+	var m map[string]any
+	err := json.Unmarshal([]byte(body), &m)
+	FAIL err != nil || m == nil 400 "malformed JSON body"
+	R m
+}
+
+F reqString(m:map[string]any,key:s)->?s{
+	v, ok := m[key]
+	FAIL !ok 422 => key + " is required"
+	sv, isStr := v.(string)
+	FAIL !isStr 422 => key + " must be a string"
+	R sv
+}
+
+F reqInt(m:map[string]any,key:s)->?i{
+	v, ok := m[key]
+	FAIL !ok 422 => key + " is required"
+	fv, isNum := v.(float64)
+	FAIL !isNum || fv != math.Trunc(fv) 422 => key + " must be an integer"
+	R int(fv)
+}
+
+F validName(name:s)->b{
+	trimmed := strings.TrimSpace(name)
+	n := utf8.RuneCountInString(trimmed)
+	R n >= 1 && n <= 80
+}
+
+F validEmail(email:s)->b{
+	R strings.ContainsAny(email, " \t\r\n") => false
+	R strings.Count(email, "@") != 1 => false
+	parts := strings.Split(email, "@")
+	local := parts[0]
+	domain := parts[1]
+	R local == "" || domain == "" => false
+	R !strings.Contains(domain, ".") => false
+	R strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, ".") => false
+	R true
+}
+
+F validSKU(sku:s)->b{
+	n := utf8.RuneCountInString(sku)
+	R n >= 1 && n <= 64 && !strings.ContainsAny(sku, " \t\r\n")
+}
+
+F parsePage(ctx:ReqCtx)->?PageParams{
+	limit := 20
+	if vals, ok := ctx.QueryAll["limit"]; ok && len(vals) > 0 {
+		v, err := strconv.Atoi(vals[0])
+		FAIL err != nil || v < 1 || v > 100 400 "limit must be an integer between 1 and 100"
+		limit = v
+	}
+	offset := 0
+	if vals, ok := ctx.QueryAll["offset"]; ok && len(vals) > 0 {
+		v, err := strconv.Atoi(vals[0])
+		FAIL err != nil || v < 0 400 "offset must be an integer >= 0"
+		offset = v
+	}
+	R PageParams{Limit: limit, Offset: offset}
+}
+
+F healthCheck()->any{
+	R J.obj("status", "ok")
+}
+
+// --- Customers ---
+
+F createCustomer(ctx:ReqCtx)->?any{
+	requireAuth(ctx, true)!
+	m := parseJSONObj(ctx.Body)!
+	name := reqString(m, "name")!
+	email := reqString(m, "email")!
+	FAIL !validName(name) 422 "name must be 1..80 non-empty characters"
+	FAIL !validEmail(email) 422 "invalid email format"
+	trimmed := strings.TrimSpace(name)
+	c := Customer{Name: trimmed, Email: email}
+	verr := c.Validate()
+	FAIL verr != nil 422 => verr.Error()
+	existing := CountCustomer("email = ?", email)!
+	FAIL existing > 0 409 "customer email already exists"
+	saved := SaveCustomer(c)!
+	R saved
+}
+
+F listCustomers(ctx:ReqCtx)->?any{
+	requireAuth(ctx, false)!
+	pg := parsePage(ctx)!
+	items, total := PageCustomer("1=1 ORDER BY id ASC", pg.Limit, pg.Offset)!
+	items = ? items == nil => []Customer{}
+	R J.obj("items", items, "total", total)
+}
+
+F getCustomer(ctx:ReqCtx)->?any{
+	requireAuth(ctx, false)!
+	id := parseID(ctx.Params["id"])!
+	c, err := GetCustomer(id)
+	FAIL err != nil 404 "customer not found"
+	R c
+}
+
+F updateCustomer(ctx:ReqCtx)->?any{
+	requireAuth(ctx, true)!
+	id := parseID(ctx.Params["id"])!
+	m := parseJSONObj(ctx.Body)!
+	name := reqString(m, "name")!
+	email := reqString(m, "email")!
+	FAIL !validName(name) 422 "name must be 1..80 non-empty characters"
+	FAIL !validEmail(email) 422 "invalid email format"
+	_, err := GetCustomer(id)
+	FAIL err != nil 404 "customer not found"
+	trimmed := strings.TrimSpace(name)
+	c := Customer{Id: id, Name: trimmed, Email: email}
+	verr := c.Validate()
+	FAIL verr != nil 422 => verr.Error()
+	dup := CountCustomer("email = ? AND id != ?", email, id)!
+	FAIL dup > 0 409 "customer email already exists"
+	saved := SaveCustomer(c)!
+	R saved
+}
+
+// --- Products ---
+
+F createProduct(ctx:ReqCtx)->?any{
+	requireAuth(ctx, true)!
+	m := parseJSONObj(ctx.Body)!
+	sku := reqString(m, "sku")!
+	name := reqString(m, "name")!
+	priceCents := reqInt(m, "price_cents")!
+	stock := reqInt(m, "stock")!
+	FAIL !validSKU(sku) 422 "sku must be 1..64 characters without whitespace"
+	FAIL !validName(name) 422 "name must be 1..80 non-empty characters"
+	FAIL priceCents <= 0 422 "price_cents must be > 0"
+	FAIL stock < 0 422 "stock must be >= 0"
+	trimmed := strings.TrimSpace(name)
+	p := Product{Sku: sku, Name: trimmed, PriceCents: priceCents, Stock: stock}
+	verr := p.Validate()
+	FAIL verr != nil 422 => verr.Error()
+	dup := CountProduct("sku = ?", sku)!
+	FAIL dup > 0 409 "product sku already exists"
+	saved := SaveProduct(p)!
+	R saved
+}
+
+F listProducts(ctx:ReqCtx)->?any{
+	requireAuth(ctx, false)!
+	pg := parsePage(ctx)!
+	items, total := PageProduct("1=1 ORDER BY id ASC", pg.Limit, pg.Offset)!
+	items = ? items == nil => []Product{}
+	R J.obj("items", items, "total", total)
+}
+
+F getProduct(ctx:ReqCtx)->?any{
+	requireAuth(ctx, false)!
+	id := parseID(ctx.Params["id"])!
+	p, err := GetProduct(id)
+	FAIL err != nil 404 "product not found"
+	R p
+}
+
+F updateProduct(ctx:ReqCtx)->?any{
+	requireAuth(ctx, true)!
+	id := parseID(ctx.Params["id"])!
+	m := parseJSONObj(ctx.Body)!
+	sku := reqString(m, "sku")!
+	name := reqString(m, "name")!
+	priceCents := reqInt(m, "price_cents")!
+	stock := reqInt(m, "stock")!
+	FAIL !validSKU(sku) 422 "sku must be 1..64 characters without whitespace"
+	FAIL !validName(name) 422 "name must be 1..80 non-empty characters"
+	FAIL priceCents <= 0 422 "price_cents must be > 0"
+	FAIL stock < 0 422 "stock must be >= 0"
+	_, err := GetProduct(id)
+	FAIL err != nil 404 "product not found"
+	trimmed := strings.TrimSpace(name)
+	p := Product{Id: id, Sku: sku, Name: trimmed, PriceCents: priceCents, Stock: stock}
+	verr := p.Validate()
+	FAIL verr != nil 422 => verr.Error()
+	dup := CountProduct("sku = ? AND id != ?", sku, id)!
+	FAIL dup > 0 409 "product sku already exists"
+	saved := SaveProduct(p)!
+	R saved
+}
+
+// --- TX Helpers ---
+
+F getProductTx(tx:*sql.Tx,id:i)->?Product{
+	var p Product
+	err := tx.QueryRow("SELECT id, sku, name, price_cents, stock FROM products WHERE id = ?", id).Scan(&p.Id, &p.Sku, &p.Name, &p.PriceCents, &p.Stock)
+	FAIL errors.Is(err, sql.ErrNoRows) 404 "product not found"
+	FAIL err != nil => err.Error()
+	R p
+}
+
+F getOrderTx(tx:*sql.Tx,id:i)->?Order{
+	var o Order
+	var itemsRaw string
+	var statusRaw string
+	err := tx.QueryRow("SELECT id, customer_id, items, total_cents, status FROM orders WHERE id = ?", id).Scan(&o.Id, &o.CustomerId, &itemsRaw, &o.TotalCents, &statusRaw)
+	FAIL errors.Is(err, sql.ErrNoRows) 404 "order not found"
+	FAIL err != nil => err.Error()
+	o.Status = OrderStatus(statusRaw)
+	if itemsRaw != "" {
+		json.Unmarshal([]byte(itemsRaw), &o.Items)!
+	}
+	o.Items = ? o.Items == nil => []OrderItem{}
+	R o
+}
+
+F getPaymentTx(tx:*sql.Tx,id:i)->?Payment{
+	var p Payment
+	var statusRaw string
+	err := tx.QueryRow("SELECT id, order_id, amount_cents, status FROM payments WHERE id = ?", id).Scan(&p.Id, &p.OrderId, &p.AmountCents, &statusRaw)
+	FAIL errors.Is(err, sql.ErrNoRows) 404 "payment not found"
+	FAIL err != nil => err.Error()
+	p.Status = PaymentStatus(statusRaw)
+	R p
+}
+
+// --- Orders ---
+
+F createOrder(ctx:ReqCtx)->?any{
+	requireAuth(ctx, false)!
+	m := parseJSONObj(ctx.Body)!
+	customerID := reqInt(m, "customer_id")!
+	FAIL customerID <= 0 422 "customer_id must be > 0"
+	rawItemsVal, ok := m["items"]
+	FAIL !ok 422 "items is required"
+	rawItems, isArr := rawItemsVal.([]any)
+	FAIL !isArr || len(rawItems) == 0 422 "items must be a non-empty array"
+
+	reqItems := []OrderItem{}
+	for _, entry := range rawItems {
+		im, isObj := entry.(map[string]any)
+		FAIL !isObj || im == nil 422 "each item must be an object"
+		pid := reqInt(im, "product_id")!
+		qty := reqInt(im, "qty")!
+		FAIL pid <= 0 422 "item product_id must be > 0"
+		FAIL qty <= 0 422 "item qty must be > 0"
+		reqItems += OrderItem{ProductId: pid, Qty: qty}
+	}
+
+	var createdOrder Order
+	TX in db {
+		var cid int
+		cerr := tx.QueryRow("SELECT id FROM customers WHERE id = ?", customerID).Scan(&cid)
+		FAIL errors.Is(cerr, sql.ErrNoRows) 404 "customer not found"
+		FAIL cerr != nil => cerr.Error()
+
+		finalItems := []OrderItem{}
+		totalCents := 0
+		for _, it := range reqItems {
+			prod := getProductTx(tx, it.ProductId)!
+			FAIL prod.Stock < it.Qty 409 "insufficient stock for product"
+			_ = tx.Exec("UPDATE products SET stock = stock - ? WHERE id = ?", it.Qty, prod.Id)!
+			item := OrderItem{ProductId: prod.Id, Qty: it.Qty, UnitPriceCents: prod.PriceCents}
+			finalItems += item
+			totalCents += it.Qty * prod.PriceCents
+		}
+		o := Order{CustomerId: customerID, Items: finalItems, TotalCents: totalCents, Status: created}
+		createdOrder = SaveOrderTx(tx, o)!
+	}
+	R createdOrder
+}
+
+F listOrders(ctx:ReqCtx)->?any{
+	requireAuth(ctx, false)!
+	pg := parsePage(ctx)!
+	clauses := []string{"1=1"}
+	args := []any{}
+	if vals, ok := ctx.QueryAll["status"]; ok && len(vals) > 0 {
+		st := vals[0]
+		FAIL !OrderStatus(st).Valid() 400 "invalid status filter"
+		clauses += "status = ?"
+		args += st
+	}
+	if vals, ok := ctx.QueryAll["customer_id"]; ok && len(vals) > 0 {
+		cid, err := strconv.Atoi(vals[0])
+		FAIL err != nil || cid <= 0 400 "invalid customer_id filter"
+		clauses += "customer_id = ?"
+		args += cid
+	}
+	where := strings.Join(clauses, " AND ") + " ORDER BY id ASC"
+	items, total := PageOrder(where, pg.Limit, pg.Offset, args...)!
+	items = ? items == nil => []Order{}
+	R J.obj("items", items, "total", total)
+}
+
+F getOrder(ctx:ReqCtx)->?any{
+	requireAuth(ctx, false)!
+	id := parseID(ctx.Params["id"])!
+	o, err := GetOrder(id)
+	FAIL err != nil 404 "order not found"
+	o.Items = ? o.Items == nil => []OrderItem{}
+	R o
+}
+
+F transitionOrder(ctx:ReqCtx)->?any{
+	requireAuth(ctx, true)!
+	id := parseID(ctx.Params["id"])!
+	m := parseJSONObj(ctx.Body)!
+	statusStr := reqString(m, "status")!
+	to := OrderStatus(statusStr)
+	FAIL !to.Valid() 422 "unknown order status"
+
+	var updated Order
+	TX in db {
+		o := getOrderTx(tx, id)!
+		FAIL to == paid 409 "cannot transition order to paid directly; capture a payment"
+		terr := o.Status.CanTransition(to)
+		FAIL terr != nil 409 => terr.Error()
+		if to == cancelled {
+			for _, it := range o.Items {
+				_ = tx.Exec("UPDATE products SET stock = stock + ? WHERE id = ?", it.Qty, it.ProductId)!
+			}
+		}
+		o.Status = to
+		updated = SaveOrderTx(tx, o)!
+	}
+	R updated
+}
+
+// --- Payments ---
+
+F createPayment(ctx:ReqCtx)->?any{
+	requireAuth(ctx, false)!
+	orderID := parseID(ctx.Params["id"])!
+	m := parseJSONObj(ctx.Body)!
+	amount := reqInt(m, "amount_cents")!
+	FAIL amount <= 0 422 "amount_cents must be > 0"
+	o, err := GetOrder(orderID)
+	FAIL err != nil 404 "order not found"
+	FAIL o.Status != created 409 "order must be in created status to create a payment"
+	FAIL amount != o.TotalCents 422 "amount_cents must equal order total_cents"
+	p := Payment{OrderId: orderID, AmountCents: amount, Status: pending}
+	saved := SavePayment(p)!
+	R saved
+}
+
+F getPayment(ctx:ReqCtx)->?any{
+	requireAuth(ctx, false)!
+	id := parseID(ctx.Params["id"])!
+	p, err := GetPayment(id)
+	FAIL err != nil 404 "payment not found"
+	R p
+}
+
+F transitionPayment(ctx:ReqCtx)->?any{
+	requireAuth(ctx, true)!
+	id := parseID(ctx.Params["id"])!
+	m := parseJSONObj(ctx.Body)!
+	statusStr := reqString(m, "status")!
+	to := PaymentStatus(statusStr)
+	FAIL !to.Valid() 422 "unknown payment status"
+
+	var updated Payment
+	TX in db {
+		p := getPaymentTx(tx, id)!
+		terr := p.Status.CanTransition(to)
+		FAIL terr != nil 409 => terr.Error()
+		if to == captured {
+			o := getOrderTx(tx, p.OrderId)!
+			FAIL o.Status != created 409 "order is not in created status"
+			oerr := o.Status.CanTransition(paid)
+			FAIL oerr != nil 409 => oerr.Error()
+			o.Status = paid
+			_ = SaveOrderTx(tx, o)!
+		}
+		p.Status = to
+		updated = SavePaymentTx(tx, p)!
+	}
+	R updated
+}

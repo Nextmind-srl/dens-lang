@@ -31,7 +31,7 @@ What the 82 needed (all now in the Dens source):
 
 New Dens feature (general): `HTTPErrorBodyCtx(ctx, status, msg)`, an optional hook that builds the error body with access to `ctx` and may set response headers (here the request id). Covered by a codegen test.
 
-Size now: **1,639 non-blank lines, 19,914 tokens (`cl100k_base`)**, generated Go **6,309 lines**. No Go or Python version exists, so no size comparison is claimed.
+Size now: **1,639 non-blank lines, 19,914 tokens (`cl100k_base`)**, generated Go **3,549 non-blank lines of code** (plus 1,472 `//line` source-map comments). No Go or Python version exists, so no size comparison is claimed.
 
 Remaining honesty notes: the two `Part C` tests need the botocore setting above; `test_account_usage`, `test_head_bucket_usage` and `test_bucket_head_extended` test Ceph RGW extensions, implemented only to satisfy them.
 

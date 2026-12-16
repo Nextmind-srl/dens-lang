@@ -28,7 +28,7 @@ pip install playwright && playwright install chromium
 python3 bench/run_suite.py ./todo-backend-js-spec http://localhost:8080/todos
 ```
 
-`dens emit .` prints the generated Go (about 1,280 lines of standard `gofmt` Go).
+`dens emit .` prints the generated Go (about 740 lines of standard `gofmt` Go, plus 64 `//line` source-map comments).
 
 ## What is in it
 

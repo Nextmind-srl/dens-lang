@@ -28,7 +28,7 @@ bench/run_schemathesis.sh                     # N=100 for a faster run
 SPEC=bench/petstore_json_unfixed.yaml bench/run_schemathesis.sh   # the spec without the four corrections
 ```
 
-`dens emit .` prints the generated Go (about 2,900 lines of standard `gofmt` Go), so you can read exactly what the
+`dens emit .` prints the generated Go (about 1,130 lines of standard `gofmt` Go, plus 273 `//line` source-map comments), so you can read exactly what the
 Dens constructs turn into. State is in memory; every route is serialized by one lock (`HTTP * [lock]`).
 
 ## Layout
