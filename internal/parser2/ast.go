@@ -1,0 +1,281 @@
+package parser2
+
+// Module represents one or more parsed .dens files belonging to the same Dens module.
+type Module struct {
+	Name    string
+	Types   []*TypeDecl
+	FSMs    []*FSMDecl
+	Stores  []*StoreDecl
+	Routes  []*HTTPRoute
+	Vars    []*VarDecl
+	Funcs   []*FuncDecl
+	Sources map[string][]string // file -> source lines for Nim-style snippets
+}
+
+type FieldDecl struct {
+	Name string
+	Type string
+	Span Span
+}
+
+type TypeDecl struct {
+	Name   string
+	Fields []FieldDecl
+	Span   Span
+}
+
+type FSMDecl struct {
+	Name   string
+	States []string
+	Span   Span
+}
+
+type StoreDecl struct {
+	TypeName  string
+	DBVar     string
+	TableName string
+	Dialect   string
+	Span      Span
+}
+
+type HTTPRoute struct {
+	Method  string
+	Path    string
+	Handler string
+	Span    Span
+}
+
+type VarDecl struct {
+	Name string
+	Type string
+	Init Expr
+	Span Span
+}
+
+type ParamDecl struct {
+	Name string
+	Type string
+	Span Span
+}
+
+type FuncDecl struct {
+	Name   string
+	Params []ParamDecl
+	Return string // e.g. "", "s", "?Todo", "?any", "[]Todo"
+	Body   []Stmt
+	Span   Span
+}
+
+// --- Statements ---
+
+type Stmt interface {
+	stmtNode()
+	GetSpan() Span
+}
+
+type FailStmt struct {
+	Cond   Expr
+	Status int  // optional HTTP status code (0 if omitted)
+	Msg    Expr // string literal or constructed expr after =>
+	Span   Span
+}
+
+type ReturnStmt struct {
+	Cond   Expr   // non-nil for `R cond => val`
+	Value  Expr   // primary return value (may be nil for bare `R`)
+	Values []Expr // extra tuple return values for `R a, b`
+	Span   Span
+}
+
+type AssignStmt struct {
+	Op            TokKind // TokDefine (:=), TokEq (=), TokPlusEq (+=), TokMinusEq (-=)
+	Left          []Expr
+	Right         []Expr
+	IsSliceAppend bool // set by checker when Op == TokPlusEq and LHS has inferred slice type []T
+	Span          Span
+}
+
+type BlockStmt struct {
+	Kind      string // "", "tx", "if", "for", "switch"
+	DBVar     string // for `TX in db`
+	HeaderRaw string // raw Go header between `if`/`for`/`switch` and `{`
+	Cond      Expr   // optional header expr
+	Stmts     []Stmt
+	ElseStmts []Stmt
+	Span      Span
+}
+
+type ExprStmt struct {
+	Expr Expr
+	Span Span
+}
+
+type RawStmt struct {
+	Code string
+	Span Span
+}
+
+func (*FailStmt) stmtNode()   {}
+func (*ReturnStmt) stmtNode() {}
+func (*AssignStmt) stmtNode() {}
+func (*BlockStmt) stmtNode()  {}
+func (*ExprStmt) stmtNode()   {}
+func (*RawStmt) stmtNode()    {}
+
+func (s *FailStmt) GetSpan() Span   { return s.Span }
+func (s *ReturnStmt) GetSpan() Span { return s.Span }
+func (s *AssignStmt) GetSpan() Span { return s.Span }
+func (s *BlockStmt) GetSpan() Span  { return s.Span }
+func (s *ExprStmt) GetSpan() Span   { return s.Span }
+func (s *RawStmt) GetSpan() Span    { return s.Span }
+
+// --- Expressions ---
+
+type Expr interface {
+	exprNode()
+	GetSpan() Span
+}
+
+type IdentExpr struct {
+	Name string
+	Span Span
+}
+
+type LitExpr struct {
+	Kind TokKind
+	Val  string
+	Span Span
+}
+
+type UnaryExpr struct {
+	Op   TokKind
+	X    Expr
+	Span Span
+}
+
+type BinaryExpr struct {
+	Op    TokKind
+	Left  Expr
+	Right Expr
+	Span  Span
+}
+
+type CoalesceExpr struct {
+	Left  Expr
+	Right Expr
+	Span  Span
+}
+
+type BangExpr struct {
+	X    Expr
+	Span Span
+}
+
+type FieldExpr struct {
+	X     Expr // nil for implicit pipeline item `.field`
+	Field string
+	Span  Span
+}
+
+type CallExpr struct {
+	Fun  Expr
+	Args []Expr
+	Span Span
+}
+
+type IndexExpr struct {
+	X       Expr
+	Index   Expr
+	High    Expr // non-nil for slice `a[i:j]`
+	IsSlice bool // true for `a[:]`, `a[i:]`, `a[:j]`, `a[i:j]`
+	Span    Span
+}
+
+type CompLitElem struct {
+	Key Expr // nil for unkeyed elements
+	Val Expr
+}
+
+type CompLitExpr struct {
+	TypeName string
+	Elems    []CompLitElem
+	Span     Span
+}
+
+type PipeStage struct {
+	Op       string // "?", "@", "fold", "first", "sum", "count", "sort", "take", "rev"
+	Args     []Expr
+	ProjType string // inferred element type after `@(...)` (e.g. "string", "int", "Todo")
+	Span     Span
+}
+
+type MatchArm struct {
+	Cond Expr // nil for wildcard `_`
+	Val  Expr
+	Span Span
+}
+
+type MatchExpr struct {
+	Arms    []MatchArm
+	ValType string // inferred result type from arm values
+	Span    Span
+}
+
+type CatchExpr struct {
+	X       Expr
+	ErrVar  string
+	Handler Expr
+	Span    Span
+}
+
+type LambdaExpr struct {
+	Params []string
+	Body   Expr
+	Span   Span
+}
+
+type PipeExpr struct {
+	Source   Expr
+	Stages   []PipeStage
+	ElemType string // set by checker from inferred source slice type []T
+	Span     Span
+}
+
+func (*IdentExpr) exprNode()    {}
+func (*LitExpr) exprNode()      {}
+func (*UnaryExpr) exprNode()    {}
+func (*BinaryExpr) exprNode()   {}
+func (*CoalesceExpr) exprNode() {}
+func (*BangExpr) exprNode()     {}
+func (*FieldExpr) exprNode()    {}
+func (*CallExpr) exprNode()     {}
+func (*IndexExpr) exprNode()    {}
+
+type FuncLitExpr struct {
+	Sig  string // e.g. "func(a *Article) bool"
+	Body []Stmt
+	Span Span
+}
+
+func (*CompLitExpr) exprNode() {}
+func (*PipeExpr) exprNode()    {}
+func (*MatchExpr) exprNode()   {}
+func (*CatchExpr) exprNode()   {}
+func (*LambdaExpr) exprNode()  {}
+func (*FuncLitExpr) exprNode() {}
+
+func (e *IdentExpr) GetSpan() Span    { return e.Span }
+func (e *LitExpr) GetSpan() Span      { return e.Span }
+func (e *UnaryExpr) GetSpan() Span    { return e.Span }
+func (e *BinaryExpr) GetSpan() Span   { return e.Span }
+func (e *CoalesceExpr) GetSpan() Span { return e.Span }
+func (e *BangExpr) GetSpan() Span     { return e.Span }
+func (e *FieldExpr) GetSpan() Span    { return e.Span }
+func (e *CallExpr) GetSpan() Span     { return e.Span }
+func (e *IndexExpr) GetSpan() Span    { return e.Span }
+func (e *CompLitExpr) GetSpan() Span  { return e.Span }
+func (e *PipeExpr) GetSpan() Span     { return e.Span }
+func (e *MatchExpr) GetSpan() Span    { return e.Span }
+func (e *CatchExpr) GetSpan() Span    { return e.Span }
+func (e *LambdaExpr) GetSpan() Span   { return e.Span }
+func (e *FuncLitExpr) GetSpan() Span  { return e.Span }

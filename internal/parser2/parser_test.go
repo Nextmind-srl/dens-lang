@@ -1,0 +1,325 @@
+package parser2
+
+import (
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestNimStyleDiagnosticsPreTranspilation(t *testing.T) {
+	src := `M main
+T Todo(id:i, title:s, completed:b)
+STORE Todo in db as "todos"
+STORE Ghost in db as "ghosts"
+HTTP POST /todos missingHandler
+
+F badHelper(xs:[]Todo)->int {
+	FAIL len(xs) == 0 422 "empty"
+	items := ListTodo()!
+	done := items | ?(.complted == true) | count
+	R done
+}
+`
+	mod := &Module{}
+	diags := ParseFile("broken.dens", src, mod)
+	diags = append(diags, Check(mod)...)
+
+	var codes []string
+	var formatted strings.Builder
+	for _, d := range diags {
+		codes = append(codes, d.Code)
+		formatted.WriteString(d.Format())
+	}
+	t.Log("\n" + formatted.String())
+
+	want := []string{"E004", "E005", "E001", "E002", "E003"}
+	for _, w := range want {
+		found := false
+		for _, c := range codes {
+			if c == w {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("expected diagnostic %s, got %v", w, codes)
+		}
+	}
+}
+
+func TestPrattNestedCoalesceAndPipelineInCallArg(t *testing.T) {
+	// Two real blind-test bugs that broke regexes: nested ?? and pipeline inside function call args!
+	src := `M main
+T Item(id:i, price:i, active:b)
+
+F calc(xs:[]Item, a:s, b:s)->?any {
+	name := a ?? b ?? "fallback"
+	total := fmt.Sprintf("%d", xs | ?(.active == true) | @(.price) | sum)
+	FAIL name == "" 422 => "bad: " + total
+	R total
+}
+`
+	mod := &Module{}
+	diags := ParseFile("pratt.dens", src, mod)
+	diags = append(diags, Check(mod)...)
+	if len(diags) != 0 {
+		for _, d := range diags {
+			t.Error(d.Format())
+		}
+	}
+	// Verify AST structure of nested `a ?? b ?? "fallback"` (right-associative)
+	fn := mod.Funcs[0]
+	asgn, ok := fn.Body[0].(*AssignStmt)
+	if !ok {
+		t.Fatalf("expected AssignStmt, got %T", fn.Body[0])
+	}
+	c1, ok := asgn.Right[0].(*CoalesceExpr)
+	if !ok {
+		t.Fatalf("expected CoalesceExpr, got %T", asgn.Right[0])
+	}
+	if _, ok := c1.Right.(*CoalesceExpr); !ok {
+		t.Fatalf("expected right-associative nested CoalesceExpr, got %T", c1.Right)
+	}
+}
+
+func TestRealExamplesZeroFalsePositives(t *testing.T) {
+	examples := []string{
+		filepath.Join("..", "..", "examples", "todobackend"),
+		filepath.Join("..", "..", "examples", "petstore"),
+		filepath.Join("..", "..", "examples", "order_fulfillment"),
+		filepath.Join("..", "..", "examples", "google_login"),
+		filepath.Join("..", "..", "examples", "realworld"),
+		filepath.Join("..", "..", "examples", "s3_server"),
+	}
+	for _, dir := range examples {
+		if _, err := os.Stat(dir); err != nil {
+			t.Skipf("skipping %s: %v", dir, err)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mod := &Module{}
+		var diags []Diagnostic
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasSuffix(e.Name(), ".dens") {
+				raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				diags = append(diags, ParseFile(e.Name(), string(raw), mod)...)
+			}
+		}
+		diags = append(diags, Check(mod)...)
+		if len(diags) != 0 {
+			for _, d := range diags {
+				t.Errorf("%s:\n%s", filepath.Base(dir), d.Format())
+			}
+		} else {
+			t.Logf("OK %s: %d types, %d stores, %d routes, %d funcs — 0 errors",
+				filepath.Base(dir), len(mod.Types), len(mod.Stores), len(mod.Routes), len(mod.Funcs))
+		}
+	}
+}
+
+func TestPhase2ChecksAndASTGoEmitter(t *testing.T) {
+	// 1. Verify E014 (TX in non-error func + unknown db) and E015 (direct struct field typo x.Titl)
+	bad := `M main
+T Todo(id:i, title:s)
+F oops(td:Todo)->s {
+	TX in ghostDB {
+		R td.Titl
+	}
+	R td.Title
+}
+`
+	mBad := &Module{}
+	diags := ParseFile("oops.dens", bad, mBad)
+	diags = append(diags, Check(mBad)...)
+	var codes []string
+	var buf strings.Builder
+	for _, d := range diags {
+		codes = append(codes, d.Code)
+		buf.WriteString(d.Format())
+	}
+	t.Log("\n" + buf.String())
+	for _, want := range []string{"E014", "E015"} {
+		found := false
+		for _, c := range codes {
+			if c == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("expected %s, got %v", want, codes)
+		}
+	}
+
+	// 2. Verify AST-driven Go emitter on nested ??, pipeline inside call arg, inferred slice +=, FAIL => expr, R cond => val
+	good := `M main
+T Item(id:i, price:i, active:b)
+STORE Item in db as "items"
+
+F summarize(a:s, b:s, extra:Item)->?any {
+	items := ListItem()!
+	items += extra
+	label := a ?? b ?? "default"
+	msg := fmt.Sprintf("%s=%d", label, items | ?(.active == true) | @(.price) | sum)
+	FAIL msg == "" 422 => "bad: " + label
+	R label == "skip" => "skipped"
+	R msg
+}
+`
+	mGood := &Module{}
+	gDiags := ParseFile("good.dens", good, mGood)
+	gDiags = append(gDiags, Check(mGood)...)
+	if len(gDiags) != 0 {
+		for _, d := range gDiags {
+			t.Fatal(d.Format())
+		}
+	}
+	emitted, err := EmitFuncGo(mGood.Funcs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Log("\n--- EMITTED GO (AST-DRIVEN, ZERO REGEX) ---\n" + emitted)
+
+	// Parse emitted Go with Go's own stdlib go/parser to guarantee 100% valid Go syntax!
+	fset := token.NewFileSet()
+	if _, err := parser.ParseFile(fset, "emitted.go", "package main\n"+emitted, 0); err != nil {
+		t.Fatalf("go/parser rejected emitted Go: %v\n%s", err, emitted)
+	}
+	if !strings.Contains(emitted, "items = append(items, extra)") {
+		t.Errorf("expected inferred slice append `items = append(items, extra)`, got:\n%s", emitted)
+	}
+}
+
+func TestPhase2bFoldMatchTXAndTodobackendEmit(t *testing.T) {
+	// 1. Typed @(.title) -> []string, fold with lambda, MatchExpr `? ... | _ => ...`, and `TX in db { ... }`
+	src := `M main
+T Item(id:i, title:s, price:i)
+VAR db:*sql.DB
+STORE Item in db as "items"
+
+F report(xs:[]Item)->?any {
+	titles := xs | @(.title)
+	total := xs | fold(0, (acc, x) => acc + x.Price)
+	tier := ? total > 100 => "high" | total > 50 => "mid" | _ => "low"
+	TX in db {
+		SaveItemTx(tx, Item{Title: tier, Price: total})!
+	}
+	R titles
+}
+`
+	mod := &Module{}
+	diags := ParseFile("phase2b.dens", src, mod)
+	diags = append(diags, Check(mod)...)
+	if len(diags) != 0 {
+		for _, d := range diags {
+			t.Fatal(d.Format())
+		}
+	}
+	emitted, err := EmitFuncGo(mod.Funcs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Log("\n--- PHASE 2B EMITTED GO ---\n" + emitted)
+	fset := token.NewFileSet()
+	if _, err := parser.ParseFile(fset, "p2b.go", "package main\n"+emitted, 0); err != nil {
+		t.Fatalf("go/parser rejected Phase 2b Go: %v\n%s", err, emitted)
+	}
+	if !strings.Contains(emitted, "[]string") {
+		t.Errorf("expected inferred []string for @(.title), got:\n%s", emitted)
+	}
+	if !strings.Contains(emitted, "db.Begin()") || !strings.Contains(emitted, "tx.Commit()") {
+		t.Errorf("expected TX begin/commit block, got:\n%s", emitted)
+	}
+
+	// 2. Real end-to-end test: emit ALL functions of examples/todobackend and validate with go/parser!
+	todoDir := filepath.Join("..", "..", "examples", "todobackend")
+	if _, err := os.Stat(todoDir); err != nil {
+		t.Skipf("skipping todobackend: %v", err)
+	}
+	entries, _ := os.ReadDir(todoDir)
+	tMod := &Module{}
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".dens") {
+			raw, _ := os.ReadFile(filepath.Join(todoDir, e.Name()))
+			if ds := ParseFile(e.Name(), string(raw), tMod); len(ds) != 0 {
+				t.Fatalf("parse errors on %s: %v", e.Name(), ds)
+			}
+		}
+	}
+	if ds := Check(tMod); len(ds) != 0 {
+		for _, d := range ds {
+			t.Fatalf("check error: %s", d.Format())
+		}
+	}
+	var allGo strings.Builder
+	allGo.WriteString("package main\n")
+	for _, fn := range tMod.Funcs {
+		g, err := EmitFuncGo(fn)
+		if err != nil {
+			t.Fatalf("EmitFuncGo(%s): %v", fn.Name, err)
+		}
+		allGo.WriteString(g)
+		allGo.WriteByte('\n')
+	}
+	if _, err := parser.ParseFile(fset, "todobackend_v2.go", allGo.String(), 0); err != nil {
+		t.Fatalf("go/parser rejected emitted todobackend: %v\n%s", err, allGo.String())
+	}
+	t.Logf("OK: all %d functions of real examples/todobackend emitted from AST and validated by go/parser!", len(tMod.Funcs))
+}
+
+func TestPhase2cEmitAllSixRealExamples(t *testing.T) {
+	examples := []string{
+		filepath.Join("..", "..", "examples", "todobackend"),
+		filepath.Join("..", "..", "examples", "petstore"),
+		filepath.Join("..", "..", "examples", "order_fulfillment"),
+		filepath.Join("..", "..", "examples", "google_login"),
+		filepath.Join("..", "..", "examples", "realworld"),
+		filepath.Join("..", "..", "examples", "s3_server"),
+	}
+	fset := token.NewFileSet()
+	for _, dir := range examples {
+		if _, err := os.Stat(dir); err != nil {
+			t.Skipf("skipping %s", dir)
+		}
+		entries, _ := os.ReadDir(dir)
+		mod := &Module{}
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasSuffix(e.Name(), ".dens") {
+				raw, _ := os.ReadFile(filepath.Join(dir, e.Name()))
+				if ds := ParseFile(e.Name(), string(raw), mod); len(ds) != 0 {
+					t.Errorf("%s parse error: %v", e.Name(), ds[0].Format())
+				}
+			}
+		}
+		if ds := Check(mod); len(ds) != 0 {
+			t.Errorf("%s check error: %s", filepath.Base(dir), ds[0].Format())
+		}
+		okCount, failCount := 0, 0
+		for _, fn := range mod.Funcs {
+			g, err := EmitFuncGo(fn)
+			if err != nil {
+				failCount++
+				if failCount <= 3 {
+					t.Errorf("[%s] EmitFuncGo(%s): %v", filepath.Base(dir), fn.Name, err)
+				}
+				continue
+			}
+			if _, err := parser.ParseFile(fset, fn.Name+".go", "package main\n"+g, 0); err != nil {
+				failCount++
+				if failCount <= 3 {
+					t.Errorf("[%s] go/parser(%s): %v\n%s", filepath.Base(dir), fn.Name, err, g)
+				}
+				continue
+			}
+			okCount++
+		}
+		t.Logf("%s: %d/%d functions valid Go", filepath.Base(dir), okCount, len(mod.Funcs))
+	}
+}

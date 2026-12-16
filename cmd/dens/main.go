@@ -18,6 +18,7 @@ import (
 	"github.com/Nextmind-srl/dens-lang/internal/codegen"
 	"github.com/Nextmind-srl/dens-lang/internal/graph"
 	"github.com/Nextmind-srl/dens-lang/internal/parser"
+	"github.com/Nextmind-srl/dens-lang/internal/parser2"
 	"github.com/Nextmind-srl/dens-lang/internal/sdkgen"
 	"github.com/Nextmind-srl/dens-lang/internal/webserver"
 )
@@ -45,9 +46,10 @@ func usage() {
 Universal Pure Go (%s/%s · Zero CGo)
 
 Comandi:
+  dens check   <file_or_dir>                Analisi statica pre-transpilazione (parser v2, diagnostica stile Nim)
   dens emit    <file_or_dir>                Stampa il codice Go idiomatico (gofmt) generato
-  dens build   <file_or_dir> [-o <bin>]     Transpila (singolo file o cartella multi-file), go test e go build
-  dens test    <file_or_dir>                Transpila ed esegue i test inline (go test -v)
+  dens build   <file_or_dir> [-o <bin>] [--v2] Transpila (singolo file o cartella multi-file), go test e go build
+  dens test    <file_or_dir> [--v2]         Transpila ed esegue i test inline (go test -v)
   dens sdk     <file_or_dir> [--ts <out.ts>] [--openapi <out.json>]
                                             Genera SDK TypeScript + OpenAPI 3.0 per il Frontend (0 token AI)
   dens graph   <file_or_dir>                Esporta il grafo JSON delle dipendenze (DAG)
@@ -69,6 +71,23 @@ func main() {
 	args := os.Args[2:]
 
 	switch cmd {
+	case "check":
+		if len(args) < 1 {
+			fatal("Uso: dens check <file_or_dir>")
+		}
+		mod, diags, nFiles, err := checkPathV2(args[0])
+		if err != nil {
+			fatal(err.Error())
+		}
+		if len(diags) > 0 {
+			for _, d := range diags {
+				fmt.Fprint(os.Stderr, d.Format())
+			}
+			fmt.Fprintf(os.Stderr, "\nFound %d error(s) before Go transpilation.\n", len(diags))
+			os.Exit(1)
+		}
+		fmt.Printf("✅ %s: parser v2 OK (%d file, %d tipi, %d store, %d route, %d funzioni — 0 errori)\n",
+			filepath.Base(args[0]), nFiles, len(mod.Types), len(mod.Stores), len(mod.Routes), len(mod.Funcs))
 	case "emit":
 		if len(args) < 1 {
 			fatal("Uso: dens emit <file.dens>")
@@ -77,11 +96,30 @@ func main() {
 		fmt.Print(out.GoSource)
 	case "build", "test":
 		if len(args) < 1 {
-			fatal("Uso: dens " + cmd + " <file.dens> [-o <output_binary>]")
+			fatal("Uso: dens " + cmd + " <file.dens> [-o <output_binary>] [--v2]")
 		}
 		outBin := ""
-		if len(args) >= 3 && args[1] == "-o" {
-			outBin = args[2]
+		useV2 := os.Getenv("DENS_PARSER_V2") == "1"
+		for i := 1; i < len(args); i++ {
+			if args[i] == "-o" && i+1 < len(args) {
+				outBin = args[i+1]
+				i++
+			} else if args[i] == "--v2" {
+				useV2 = true
+			}
+		}
+		if useV2 {
+			_, diags, _, err := checkPathV2(args[0])
+			if err != nil {
+				fatal(err.Error())
+			}
+			if len(diags) > 0 {
+				for _, d := range diags {
+					fmt.Fprint(os.Stderr, d.Format())
+				}
+				fmt.Fprintf(os.Stderr, "\nFound %d error(s) before Go transpilation.\n", len(diags))
+				os.Exit(1)
+			}
 		}
 		t0 := time.Now()
 		res, err := buildAndTest(args[0], outBin)
@@ -567,4 +605,37 @@ func runBench(dir string) error {
 	fmt.Println("\n" + md.String())
 	fmt.Printf("📄 Report salvato in %s\n", reportPath)
 	return nil
+}
+
+func checkPathV2(target string) (*parser2.Module, []parser2.Diagnostic, int, error) {
+	info, err := os.Stat(target)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	var files []string
+	if info.IsDir() {
+		entries, err := os.ReadDir(target)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasSuffix(e.Name(), ".dens") {
+				files = append(files, filepath.Join(target, e.Name()))
+			}
+		}
+		sort.Strings(files)
+	} else {
+		files = []string{target}
+	}
+	mod := &parser2.Module{}
+	var allDiags []parser2.Diagnostic
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		allDiags = append(allDiags, parser2.ParseFile(filepath.Base(f), string(raw), mod)...)
+	}
+	allDiags = append(allDiags, parser2.Check(mod)...)
+	return mod, allDiags, len(files), nil
 }
