@@ -10,7 +10,7 @@ Raw output of every run is stored in `bench/results/`.
 | **Dens** | **217** (−65.9%) | **213** (−66.6%) | **2,397** (−58.2%) | 3 seeds | 6,293 (2,024 + 2,154 + 2,115) | 836 | **0** | 0 |
 | **Go** (`go_ref/main.go`) | 637 | 637 | 5,731 | 3 seeds | 6,412 (2,010 + 2,174 + 2,228) | 877 | **0** | 0 |
 
-Dens emits ~2,450 lines of standard `gofmt`-formatted Go (including generated SQLite `STORE` CRUD/Tx helpers, `QUERY` runners, `FSM` transition table, `T.Validate()`, HS256 JWT `AUTH`, and `net/http` route wrappers).
+Dens emits ~2,700 lines of standard `gofmt`-formatted Go (including generated SQLite `STORE` CRUD/Tx helpers, `QUERY` runners, `FSM` transition table, `T.Validate()`, HS256 JWT `AUTH`, and `net/http` route wrappers).
 
 ## 2. Why the size gap is larger here than in Petstore / RealWorld
 

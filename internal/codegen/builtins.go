@@ -694,6 +694,17 @@ var HTTPErrorBody func(status int, msg string) any = func(status int, msg string
 	return map[string]string{"error": msg}
 }
 
+// HTTPErrorBodyCtx, if set, replaces HTTPErrorBody on routes that take a ReqCtx. It runs before the
+// response headers are written, so it may set ctx.Out entries (e.g. an x-amz-request-id echoed in the body).
+var HTTPErrorBodyCtx func(ctx ReqCtx, status int, msg string) any
+
+func _errBody(ctx ReqCtx, status int, msg string) any {
+	if HTTPErrorBodyCtx != nil {
+		return HTTPErrorBodyCtx(ctx, status, msg)
+	}
+	return HTTPErrorBody(status, msg)
+}
+
 var AuditHook func(ctx ReqCtx, action, method, path string, status int, errMsg string) = func(ctx ReqCtx, action, method, path string, status int, errMsg string) {
 	b, _ := json.Marshal(map[string]any{"audit": action, "user": ctx.UserId, "role": ctx.Role, "tenant": ctx.TenantId, "method": method, "path": path, "status": status, "error": errMsg})
 	fmt.Println(string(b))

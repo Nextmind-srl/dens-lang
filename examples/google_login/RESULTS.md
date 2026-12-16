@@ -27,7 +27,7 @@ client of your own; the steps are in the README. Until it is run, treat the Goog
 
 ## Size
 
-Code only, tests excluded: 215 non-blank lines; the generated Go is about 1,290 lines. No Go or Python version was written,
+Code only, tests excluded: 215 non-blank lines; the generated Go is about 1,390 lines. No Go or Python version was written,
 so no size comparison is claimed.
 
 ## What it changed in Dens

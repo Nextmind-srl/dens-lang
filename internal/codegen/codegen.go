@@ -570,6 +570,14 @@ func Generate(f *parser.File) (*Output, error) {
 			}
 
 			writeErr := func(statusExpr, msgExpr string) {
+				ebExpr := fmt.Sprintf("HTTPErrorBody(%s, %s)", statusExpr, msgExpr)
+				if needCtx {
+					// the body is built first so HTTPErrorBodyCtx may still add response headers (e.g. a request id)
+					ebExpr = fmt.Sprintf("_errBody(_ctx, %s, %s)", statusExpr, msgExpr)
+				}
+				if hr.Method != "HEAD" {
+					fmt.Fprintf(&body, "\t\t\t_eb := %s\n", ebExpr)
+				}
 				if needCtx {
 					fmt.Fprintf(&body, "\t\t\t_setOutHeaders(w, _ctx.Out)\n")
 				}
@@ -579,9 +587,9 @@ func Generate(f *parser.File) (*Output, error) {
 				if hr.Method == "HEAD" {
 					fmt.Fprintf(&body, "\t\t\tw.WriteHeader(%s)\n\t\t\treturn\n", statusExpr)
 				} else if isRaw {
-					fmt.Fprintf(&body, "\t\t\tw.WriteHeader(%s)\n\t\t\t_eb := HTTPErrorBody(%s, %s)\n\t\t\tif _es, _ok := _eb.(string); _ok {\n\t\t\t\t_, _ = fmt.Fprint(w, _es)\n\t\t\t} else {\n\t\t\t\t_ = json.NewEncoder(w).Encode(_eb)\n\t\t\t}\n\t\t\treturn\n", statusExpr, statusExpr, msgExpr)
+					fmt.Fprintf(&body, "\t\t\tw.WriteHeader(%s)\n\t\t\tif _es, _ok := _eb.(string); _ok {\n\t\t\t\t_, _ = fmt.Fprint(w, _es)\n\t\t\t} else {\n\t\t\t\t_ = json.NewEncoder(w).Encode(_eb)\n\t\t\t}\n\t\t\treturn\n", statusExpr)
 				} else {
-					fmt.Fprintf(&body, "\t\t\tw.WriteHeader(%s)\n\t\t\t_ = json.NewEncoder(w).Encode(HTTPErrorBody(%s, %s))\n\t\t\treturn\n", statusExpr, statusExpr, msgExpr)
+					fmt.Fprintf(&body, "\t\t\tw.WriteHeader(%s)\n\t\t\t_ = json.NewEncoder(w).Encode(_eb)\n\t\t\treturn\n", statusExpr)
 				}
 			}
 			writeResp := func() {
@@ -851,10 +859,11 @@ func emitFunc(out *bytes.Buffer, fn *parser.FuncDecl, imports map[string]string)
 	emitLineDirFile(out, fn.SourceFile, fn.StartLine)
 	fmt.Fprintf(out, "func %s(%s) %s {\n", innerName, strings.Join(params, ", "), sigRet)
 	declared := map[string]bool{
-		"AuditHook":     true,
-		"AuthResolver":  true,
-		"HTTPErrorBody": true,
-		"AuthCheck":     true,
+		"AuditHook":        true,
+		"AuthResolver":     true,
+		"HTTPErrorBody":    true,
+		"HTTPErrorBodyCtx": true,
+		"AuthCheck":        true,
 	}
 	for k := range currentVarSet {
 		declared[k] = true

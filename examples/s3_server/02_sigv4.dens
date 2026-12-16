@@ -70,6 +70,15 @@ FAIL true 403 "AccessDenied|Missing or unsupported AWS Signature V4"
 R Cred{}
 }
 
+// Like authS3, but a request carrying no credentials at all is anonymous (empty Cred), so public ACLs can apply.
+F authOpt(ctx:ReqCtx)->?Cred{
+hdrs := lowerHeaders(ctx)
+if hdrs["authorization"] == "" && ctx.Query["X-Amz-Algorithm"] == "" {
+R Cred{}
+}
+return authS3(ctx)
+}
+
 F verifySigV4Header(ctx:ReqCtx,hdrs:{s:s},rest:s)->?Cred{
 var credStr, signedStr, sigHex string
 for _, part := range strings.Split(rest, ",") {
@@ -104,6 +113,11 @@ FAIL len(cParts) != 5 || cParts[4] != "aws4_request" 403 "AuthorizationQueryPara
 ak, dateStamp, region, service := cParts[0], cParts[1], cParts[2], cParts[3]
 cred, err := findCred(ak)
 FAIL err != nil 403 "InvalidAccessKeyId|The AWS Access Key Id you provided does not exist in our records."
+exp, expErr := strconv.Atoi(ctx.Query["X-Amz-Expires"])
+FAIL expErr != nil || exp < 1 || exp > 604800 403 "AccessDenied|X-Amz-Expires must be between 1 and 604800 seconds"
+signedAt, tErr := time.Parse("20060102T150405Z", amzDate)
+FAIL tErr != nil 403 "AccessDenied|Invalid X-Amz-Date"
+FAIL time.Now().UTC().After(signedAt.Add(time.Duration(exp) * time.Second)) 403 "AccessDenied|Request has expired"
 expected := computeSigV4(ctx.Method, ctx.Path, canonicalQuery(ctx.RawQuery, true), hdrs, signedStr, "UNSIGNED-PAYLOAD", amzDate, dateStamp, region, service, cred.SecretKey)
 FAIL !hmac.Equal([]byte(expected), []byte(sigHex)) 403 "SignatureDoesNotMatch|The request signature we calculated does not match the signature you provided."
 R cred

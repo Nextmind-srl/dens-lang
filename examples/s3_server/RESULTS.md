@@ -3,6 +3,33 @@
 Date: 2026-12-15. Official suite: [`ceph/s3-tests`](https://github.com/ceph/s3-tests) (`s3tests/functional/test_s3.py`, 838 collected tests in `test_s3.py` via `pytest` + `boto3`).
 Raw outputs of the runs are in `bench/results/`.
 
+## 0. Current state (second phase, 2026-12-16)
+
+| | Run 1 | Run 2 |
+|---|---:|---:|
+| Part A: 157 tests by name prefix | 157 / 157 | 157 / 157 |
+| Part B: 80 tests from `bench/core_extra.txt` | 80 / 80 | 80 / 80 |
+| Part C: 2 tests with `AWS_REQUEST_CHECKSUM_CALCULATION=when_required` | 2 / 2 | 2 / 2 |
+| **Total** | **239 / 239** | **239 / 239** |
+| Server panics | 0 | 0 |
+
+The first phase (sections 1-8 below) ran 157 tests and described the 681 deselected ones as "enterprise features". That was wrong: 82 of them were plain core tests that no selector matched. This phase runs them all. Of the 599 tests still not run, none is claimed to be covered.
+
+What the 82 needed (all now in the Dens source):
+- **Anonymous and cross-user access**: canned ACLs on buckets and objects (`x-amz-acl`, `PUT ?acl`), `authOpt` for requests without credentials, 403 vs 404 rules (`canRead`, `canWrite`).
+- **Presigned URLs**: `X-Amz-Expires` range check (1..604800) and expiry; `OPTIONS` on an object answers 400.
+- **Multipart**: `UploadPartCopy` (`x-amz-copy-source`, `x-amz-copy-source-range`, the `-if-*` conditions), `GetObject/HeadObject?partNumber` with `x-amz-mp-parts-count`, conditional `CompleteMultipartUpload` (`If-Match`, `If-None-Match`), a re-sent part counts once.
+- **Conditional writes**: `If-Match`/`If-None-Match` on `PutObject`, applied atomically in `commitObject` under a mutex (also checks the bucket still exists).
+- **Headers**: `response-*` query overrides, `Content-Encoding` (without `aws-chunked`), `Content-Disposition`, `Content-Language`, non-ASCII metadata (sent as Latin-1 bytes), `x-amz-request-id` echoed in the error body.
+- **Other**: bucket `LocationConstraint`, `?versioning` flag, delete markers, `ListObjectVersions` pagination (the suite's own cleanup needs it), a 1000-key limit on `DeleteObjects`, `400 InvalidURI` for control characters in keys, `?usage` and `read-stats` (Ceph-specific).
+- **`HTTP * [lock]` removed**: it serialized every request, and with `[stream]` it deadlocked the concurrent `test_atomic_*` tests. The 157 still pass without it (and run faster).
+
+New Dens feature (general): `HTTPErrorBodyCtx(ctx, status, msg)`, an optional hook that builds the error body with access to `ctx` and may set response headers (here the request id). Covered by a codegen test.
+
+Size now: **1,458 non-blank lines, about 17.6k tokens (`cl100k_base`)**, generated Go about 5,650 lines. No Go or Python version exists, so no size comparison is claimed.
+
+Remaining honesty notes: the two `Part C` tests need the botocore setting above; `test_account_usage`, `test_head_bucket_usage` and `test_bucket_head_extended` test Ceph RGW extensions, implemented only to satisfy them.
+
 ## 1. Headline (fixed core scope)
 
 | Metric | Run 1 | Run 2 |

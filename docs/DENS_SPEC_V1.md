@@ -116,7 +116,8 @@ Inside pipeline stages `.field` uses the Dens (camelCase) name; outside, Go fiel
 - **`QUERY name(params)->R in db [dialect=sqlite|postgres] "SQL"`** — typed query. `:param` binds by name (repeatable; ignored inside SQL string literals) as `?` (SQLite/MySQL default) or `$1, $2, ...` (`dialect=postgres`, also inherited from a `STORE ... in db dialect=postgres`). Any Go `database/sql` driver can be imported with `USE _ "<driver>"` (`dens build` runs `go mod tidy` automatically).
   `->[]T` all rows, `->T` first row (`sql.ErrNoRows` if none), `->i|s|f|b|i64` one value. Columns fill `T`'s fields in order.
 - **`HTTP`** — route on Go 1.22 `ServeMux`; `:x` path params become `{x}`. Generates `RegisterRoutes(mux)`. Options:
-  `[auth=*|roles]` (`*` = any valid token, any role; roles → 403 when not matched; missing/invalid token → 401), `[status=N]` (`204` = no body), `[lock]` (one shared RW lock: GET read, others write), `[audit=ACTION]`, `[as mime]`.
+  `[auth=*|roles]` (`*` = any valid token, any role; roles → 403 when not matched; missing/invalid token → 401), `[status=N]` (`204` = no body), `[lock]` (one shared RW lock: GET read, others write), `[audit=ACTION]`, `[as mime]` (string/`[]byte`/`io.Reader` written as is), `[stream]` (request body left unread in `ctx.BodyReader`).
+  Methods: `GET POST PUT PATCH DELETE OPTIONS HEAD`; a last path segment `/:key...` matches the rest of the path (`ctx.Params["key"]`).
   `HTTP * [opts]` applies options to every route of the module (additive).
   Handlers: `()`, `(ctx:ReqCtx)`, `(body:T)`, `(ctx:ReqCtx, body:T)` returning `R` or `?R`; the result is JSON (or text with `as`).
 - **`CRON`** — `"every 1m"` or a 5-field cron expression; `StartCrons(ctx)`.
@@ -165,7 +166,7 @@ Inside pipeline stages `.field` uses the Dens (camelCase) name; outside, Go fiel
   `int`, `float`, `bool`, `has` (non-null), `present` (key exists, even null), `sub(raw, p)` (sub-document as JSON text). Parsed documents are cached.
 - `AUTH`: `setSecret`, `setSchemes`, `sign(uid string, role, tenant, secret)`, `verify(token, secret) (ReqCtx, error)`.
   Hooks: `AuthResolver`, `AuthCheck func(ReqCtx) error`, `HTTPErrorBody func(status int, msg string) any`, `AuditHook`.
-- `ReqCtx{UserId, Role, TenantId, Body string; Params, Query, Headers map[string]string}`; `HTTPErr(status, msg) error`.
+- `ReqCtx{UserId, Role, TenantId, Method, Path, RawQuery, Body string; BodyReader io.Reader; Params, Query, Headers, Out map[string]string; QueryAll map[string][]string}` (`Headers["Host"]` is the request host; `Out` holds response headers, `Out[":status"]` overrides the status code); `HTTPErr(status, msg) error`.
 - `NET` (HTTP client), `SH` (processes), `MONEY` (cents).
 
 ## 8. Style rule (v1, "variant B") and the strict linter
@@ -200,7 +201,7 @@ user-defined operators; a second backend other than Go; implicit `if`-less rewri
    Go fragments kept as balanced token ranges. Local type inference per `F` (slices for `+=`, element types for pipelines, single-value vs `(T, error)` for `??`).
    Replaces these heuristics: `hoistPipelines`, `fallbackOnError` (+ its two lists of Go functions), `reFailStatus`, bare `.` detection,
    the closure stack, `isSliceAppendLine`, `inferMapType`.
-3. **Acceptance suite** (must pass unchanged): 32 codegen tests, 32 legacy solutions, 14 Dens RealWorld implementations (Claude's in-memory and SQLite +
+3. **Acceptance suite** (must pass unchanged): 33 codegen tests, 32 legacy solutions, 14 Dens RealWorld implementations (Claude's in-memory and SQLite +
    12 blind agents) against the official RealWorld suite 157/157, the eval harness and bench arena apps, H01–H07 hidden tests.
 4. **1.0:** tag; dataset v0.8 regenerated against 1.0; fine-tuning criterion: pass@1 ≥ base model with manual on H01–H06 **and** on hold-out H07, with fewer total tokens.
 
@@ -213,3 +214,7 @@ closures; bare `.`; pipelines as expressions; `??` on single values; `J.sub/pres
 0.9.1 (final blind test): `x.Field += v` appends to a slice field; `??` inside nested calls; a pipeline inside a `?()`/`@()` stage is a
 clear error (use a helper `F`); built-in calls (`J.obj`, `fmt.Sprintf`, …) as map-stage values have a known element type;
 `xs += v` inside a one-line `if`/`for` block.
+0.9.2–0.9.8 (additive, found writing `examples/`; no existing syntax changed): `ctx.Out` response headers, `ctx.QueryAll`, `ctx.Headers["Host"]`,
+`ctx.Method/Path/RawQuery`, `HTTP OPTIONS` and `HEAD`, `[stream]` + `ctx.BodyReader`, `/:key...` wildcard, `[as mime]` in brackets and raw `[]byte`/`io.Reader`
+responses, optional default for `J.int/float/bool`, `HTTPErrorBodyCtx(ctx,status,msg)` hook, `STORE` quotes reserved SQL column names, explicit `I` imports win over auto-imports and are usable in `TEST`,
+`dens build .`.

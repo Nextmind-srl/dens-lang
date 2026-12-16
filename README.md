@@ -4,7 +4,7 @@
 
 Dens transpiles to idiomatic, `gofmt`-formatted **Go** with no runtime library to install (the few helpers a program needs are emitted as plain Go in its own package), so every program is normal Go you can read, audit and build without Dens.
 
-> **Status:** **v0.9 RC (Public Preview)** — syntax frozen ([docs/DENS_SPEC_V1.md](docs/DENS_SPEC_V1.md)), 32 codegen tests and 15 Dens RealWorld implementations (2 hand-checked + 13 written by blind agents) passing 157/157. The transpiler is still regex/heuristic-based; replacing it with a recursive-descent parser + local type inference is the milestone for v1.0. We report unfavourable numbers alongside favourable ones.
+> **Status:** **v0.9 RC (Public Preview)** — syntax frozen ([docs/DENS_SPEC_V1.md](docs/DENS_SPEC_V1.md)), 33 codegen tests and 15 Dens RealWorld implementations (2 hand-checked + 13 written by blind agents) passing 157/157. The transpiler is still regex/heuristic-based; replacing it with a recursive-descent parser + local type inference is the milestone for v1.0. We report unfavourable numbers alongside favourable ones.
 
 ---
 
@@ -80,7 +80,7 @@ What this shows, honestly:
 - Every failed build was a transpiler limit, fixed since (`@(J.obj(...))` element type; `xs += v` inside a one-line `if`).
 
 ### 5. Known limits (what is NOT solved yet)
-- **Cold-start reasoning ("thinking") overhead:** the modular manual cut the prompt overhead to ~2.1k tokens (`core.md` ~1.3k fixed prefix + task-category module), and prompt caching (where the provider supports it) cuts repeated input cost substantially, by about 90% on some providers. However, on cold one-shot tasks like `H07`, reasoning models (Gemini, DeepSeek, Kimi) still spend **7.5k–17.1k internal thinking tokens** (harness estimate: total − prompt − completion; Claude not measured) translating into an unseen syntax (vs 2.8k–6.2k in Go/Python), making cold one-shot total tokens roughly 1.8×–4.1× the Python ones (n=1 per model; the cause is plausible, not proven). Beating Python on *total* cold-start tokens requires native/fine-tuned model knowledge (go/no-go criterion for v1.0: pass@1 ≥ base+manual AND fewer total tokens on `H01–H07`).
+- **Cold-start reasoning ("thinking") overhead:** the modular manual keeps the prompt overhead at ~1.3k tokens (`core.md`, a fixed prefix) plus the task-category module (for a web API: `http` + `sql`, ~3.1k tokens in total, up from ~2.8k before the HTTP additions of v0.9.2–0.9.8), and prompt caching (where the provider supports it) cuts repeated input cost substantially, by about 90% on some providers. However, on cold one-shot tasks like `H07`, reasoning models (Gemini, DeepSeek, Kimi) still spend **7.5k–17.1k internal thinking tokens** (harness estimate: total − prompt − completion; Claude not measured) translating into an unseen syntax (vs 2.8k–6.2k in Go/Python), making cold one-shot total tokens roughly 1.8×–4.1× the Python ones (n=1 per model; the cause is plausible, not proven). Beating Python on *total* cold-start tokens requires native/fine-tuned model knowledge (go/no-go criterion for v1.0: pass@1 ≥ base+manual AND fewer total tokens on `H01–H07`).
 - **Small local models (7B–14B):** still lag frontier models on Dens; training on the verified v0.7/v0.8 corpus is in progress.
 - **Maintenance cost:** on unfamiliar code Dens is at parity with Python and Go on total agent tokens (§4), not cheaper yet.
 - **Parser:** still line-oriented regex/heuristics; recursive-descent parser + local type inference is planned before v1.0.

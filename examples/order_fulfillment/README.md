@@ -37,7 +37,7 @@ HOST=http://127.0.0.1:8085 bench/run_schemathesis.sh
 HOST=http://127.0.0.1:8086 bench/run_schemathesis.sh
 ```
 
-`dens emit .` prints the generated Go (~2,450 lines of standard `gofmt` Go).
+`dens emit .` prints the generated Go (~2,700 lines of standard `gofmt` Go).
 
 ## Layout
 

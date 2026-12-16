@@ -437,7 +437,7 @@ firstNote() == nil
 }
 `
 	out := transpileAndGoTest(t, src, "httpx")
-	for _, want := range []string{"_densHTTPMu.Lock()", "w.WriteHeader(201)", "_ctx.Body = string(_rawBody)", "Note *string", "if _, _err := mustUser(ctx); _err != nil"} {
+	for _, want := range []string{"_densHTTPMu.Lock()", "_st := 201", "_ctx.Body = string(_rawBody)", "Note *string", "if _, _err := mustUser(ctx); _err != nil"} {
 		if !strings.Contains(out.GoSource, want) {
 			t.Fatalf("missing %q in generated Go", want)
 		}
@@ -1125,4 +1125,33 @@ rec.Body.String() == "<b>hi</b>"
 }
 `
 	transpileAndGoTest(t, src, "asx")
+}
+
+// v0.9.8: HTTPErrorBodyCtx builds the error body with access to ctx and can set response headers.
+func TestV098HTTPErrorBodyCtx(t *testing.T) {
+	src := `M ectx
+I net/http/httptest
+HTTP GET /boom boom [as application/xml]
+F init(){
+HTTPErrorBodyCtx = errCtx
+}
+F errCtx(ctx:ReqCtx,status:i,msg:s)->any{
+ctx.Out["x-request-id"] = "rid-1"
+R "<Error>" + msg + "|rid-1</Error>"
+}
+F boom(ctx:ReqCtx)->?any{
+FAIL true 400 "Bad"
+R ""
+}
+TEST ectx{
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+rec := httptest.NewRecorder()
+mux.ServeHTTP(rec, httptest.NewRequest("GET", "/boom", nil))
+rec.Code == 400
+rec.Body.String() == "<Error>Bad|rid-1</Error>"
+rec.Header()["x-request-id"][0] == "rid-1"
+}
+`
+	transpileAndGoTest(t, src, "ectx")
 }

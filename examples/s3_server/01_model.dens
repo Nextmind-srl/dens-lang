@@ -11,12 +11,15 @@ I encoding/xml
 I net/url
 I path/filepath
 I sort
+I sync
+I math/rand
+I unicode/utf8
 USE _ "modernc.org/sqlite"
 
 FSM UploadState(Initiated->Completed|Aborted,Completed,Aborted) err="CONFLICT"
 
-T Bucket(id:i,name:s[nonempty],owner:s[nonempty],created_at:s)
-T ObjMeta(id:i,bucket:s[nonempty],key:s[nonempty],size:i64,etag:s,content_type:s,meta_json:s,disk_path:s,last_modified:s)
+T Bucket(id:i,name:s[nonempty],owner:s[nonempty],created_at:s,acl:s,versioning:s,location:s)
+T ObjMeta(id:i,bucket:s[nonempty],key:s[nonempty],size:i64,etag:s,content_type:s,meta_json:s,disk_path:s,last_modified:s,acl:s,deleted:i)
 T Multipart(id:i,upload_id:s[nonempty],bucket:s[nonempty],key:s[nonempty],owner:s,content_type:s,meta_json:s,state:UploadState,created_at:s)
 T Part(id:i,upload_id:s[nonempty],part_number:i[1..10000],size:i64,etag:s,disk_path:s,last_modified:s)
 T Cred(id:i,access_key:s[nonempty],secret_key:s[nonempty],user_id:s[nonempty],display_name:s)
@@ -24,6 +27,7 @@ T BlobStats(size:i64,md5_hex:s,md5_b64:s)
 
 VAR db:*sql.DB
 VAR dataDir:s="s3_data"
+VAR writeMu:sync.Mutex
 
 STORE Bucket in db as "buckets"
 STORE ObjMeta in db as "objects"
@@ -31,9 +35,11 @@ STORE Multipart in db as "multiparts"
 STORE Part in db as "parts"
 STORE Cred in db as "creds"
 
-QUERY findBucket(name:s)->Bucket in db "SELECT id, name, owner, created_at FROM buckets WHERE name = :name"
-QUERY findObj(b:s,k:s)->ObjMeta in db "SELECT id, bucket, \"key\", size, etag, content_type, meta_json, disk_path, last_modified FROM objects WHERE bucket = :b AND \"key\" = :k"
-QUERY listObjsInBucket(b:s)->[]ObjMeta in db "SELECT id, bucket, \"key\", size, etag, content_type, meta_json, disk_path, last_modified FROM objects WHERE bucket = :b ORDER BY \"key\" ASC"
+QUERY findBucket(name:s)->Bucket in db "SELECT id, name, owner, created_at, acl, versioning, location FROM buckets WHERE name = :name"
+QUERY findObj(b:s,k:s)->ObjMeta in db "SELECT id, bucket, \"key\", size, etag, content_type, meta_json, disk_path, last_modified, acl, deleted FROM objects WHERE bucket = :b AND \"key\" = :k AND deleted = 0"
+QUERY listAllInBucket(b:s)->[]ObjMeta in db "SELECT id, bucket, \"key\", size, etag, content_type, meta_json, disk_path, last_modified, acl, deleted FROM objects WHERE bucket = :b ORDER BY \"key\" ASC"
+QUERY findObjAny(b:s,k:s)->ObjMeta in db "SELECT id, bucket, \"key\", size, etag, content_type, meta_json, disk_path, last_modified, acl, deleted FROM objects WHERE bucket = :b AND \"key\" = :k ORDER BY deleted ASC"
+QUERY listObjsInBucket(b:s)->[]ObjMeta in db "SELECT id, bucket, \"key\", size, etag, content_type, meta_json, disk_path, last_modified, acl, deleted FROM objects WHERE bucket = :b AND deleted = 0 ORDER BY \"key\" ASC"
 QUERY findUpload(uid:s)->Multipart in db "SELECT id, upload_id, bucket, \"key\", owner, content_type, meta_json, state, created_at FROM multiparts WHERE upload_id = :uid"
 QUERY listUploadsInBucket(b:s)->[]Multipart in db "SELECT id, upload_id, bucket, \"key\", owner, content_type, meta_json, state, created_at FROM multiparts WHERE bucket = :b AND state = 'Initiated' ORDER BY \"key\" ASC, created_at ASC"
 QUERY listPartsFor(uid:s)->[]Part in db "SELECT id, upload_id, part_number, size, etag, disk_path, last_modified FROM parts WHERE upload_id = :uid ORDER BY part_number ASC"
@@ -41,9 +47,22 @@ QUERY findCred(ak:s)->Cred in db "SELECT id, access_key, secret_key, user_id, di
 
 F init(){
 HTTPErrorBody = s3XmlErr
+HTTPErrorBodyCtx = s3XmlErrCtx
 }
 
 F s3XmlErr(status:i,msg:s)->any{
+R s3XmlErrBody(msg, newRequestId())
+}
+
+// Errors carry an x-amz-request-id header that is echoed in the XML body (S3 clients read it from either).
+F s3XmlErrCtx(ctx:ReqCtx,status:i,msg:s)->any{
+rid := newRequestId()
+ctx.Out["x-amz-request-id"] = rid
+ctx.Out["x-amz-id-2"] = "dens-s3"
+R s3XmlErrBody(msg, rid)
+}
+
+F s3XmlErrBody(msg:s,rid:s)->any{
 code, text := "InternalError", msg
 parts := strings.SplitN(msg, "|", 2)
 if len(parts) == 2 {
@@ -51,7 +70,11 @@ code, text = parts[0], parts[1]
 } else if msg != "" {
 code = msg
 }
-R "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>" + xmlEsc(code) + "</Code><Message>" + xmlEsc(text) + "</Message></Error>"
+R "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>" + xmlEsc(code) + "</Code><Message>" + xmlEsc(text) + "</Message><RequestId>" + rid + "</RequestId><HostId>dens-s3</HostId></Error>"
+}
+
+F newRequestId()->s{
+R strings.ToUpper(sha256Hex([]byte(strconv.FormatInt(time.Now().UnixNano(), 10) + strconv.Itoa(rand.Int())))[0:16])
 }
 
 F xmlEsc(s:s)->s{
@@ -189,8 +212,16 @@ for k, v := range ctx.Headers {
 lk := strings.ToLower(k)
 if strings.HasPrefix(lk, "x-amz-meta-") {
 m[strings.TrimPrefix(lk, "x-amz-meta-")] = v
-} else if lk == "cache-control" || lk == "expires" {
+} else if lk == "cache-control" || lk == "expires" || lk == "content-disposition" || lk == "content-language" {
 m["__hdr_"+lk] = v
+} else if lk == "content-encoding" {
+// aws-chunked is a transfer detail of the SDK, not a stored encoding
+var keep []string
+for _, t := range strings.Split(v, ",") {
+t = strings.TrimSpace(t)
+if t != "" && !strings.EqualFold(t, "aws-chunked") { keep = append(keep, t) }
+}
+if len(keep) > 0 { m["__hdr_content-encoding"] = strings.Join(keep, ", ") }
 }
 }
 R J.encode(m)
@@ -201,15 +232,93 @@ if metaJson == "" || metaJson == "{}" { return }
 var m map[string]string
 if json.Unmarshal([]byte(metaJson), &m) == nil {
 for k, v := range m {
-if k == "__hdr_cache-control" {
-ctx.Out["Cache-Control"] = v
-} else if k == "__hdr_expires" {
-ctx.Out["Expires"] = v
-} else {
-ctx.Out["x-amz-meta-"+k] = v
+if strings.HasPrefix(k, "__hdr_") {
+ctx.Out[http.CanonicalHeaderKey(strings.TrimPrefix(k, "__hdr_"))] = v
+} else if !strings.HasPrefix(k, "__") {
+ctx.Out["x-amz-meta-"+k] = latin1Header(v)
 }
 }
 }
+}
+
+// HTTP/1.1 clients decode header bytes as Latin-1: send characters up to U+00FF as single bytes.
+F latin1Header(v:s)->s{
+if !utf8.ValidString(v) { R v }
+out := make([]byte, 0, len(v))
+for _, r := range v {
+if r > 0xFF { R v }
+out = append(out, byte(r))
+}
+R string(out)
+}
+
+// Multipart objects remember their part sizes (comma separated) so GetObject?partNumber=N can serve one part.
+F metaWithParts(metaJson:s,sizes:s)->s{
+m := map[string]string{}
+if metaJson != "" { _ = json.Unmarshal([]byte(metaJson), &m) }
+m["__parts"] = sizes
+R J.encode(m)
+}
+
+F metaWithoutParts(metaJson:s)->s{
+m := map[string]string{}
+if metaJson == "" { R metaJson }
+if json.Unmarshal([]byte(metaJson), &m) != nil { R metaJson }
+delete(m, "__parts")
+R J.encode(m)
+}
+
+F partSizes(metaJson:s)->[]int64{
+var out []int64
+m := map[string]string{}
+if metaJson == "" || json.Unmarshal([]byte(metaJson), &m) != nil { R out }
+for _, p := range strings.Split(m["__parts"], ",") {
+if n, err := strconv.ParseInt(p, 10, 64); err == nil { out = append(out, n) }
+}
+R out
+}
+
+// Canned ACLs only (private, public-read, ...): enough for anonymous/public access and cross-user denial.
+F isPublicRead(acl:s)->b{
+R acl == "public-read" || acl == "public-read-write"
+}
+
+F canRead(cred:Cred,owner:s,acl:s)->b{
+R cred.UserId != "" && cred.UserId == owner => true
+R isPublicRead(acl) => true
+R cred.UserId != "" && acl == "authenticated-read" => true
+R false
+}
+
+F canWrite(cred:Cred,owner:s,bucketAcl:s)->b{
+R cred.UserId != "" && cred.UserId == owner => true
+R bucketAcl == "public-read-write" => true
+R false
+}
+
+F cannedAcl(h:s)->?s{
+if h == "" { R "private" }
+for _, a := range []string{"private", "public-read", "public-read-write", "authenticated-read", "bucket-owner-read", "bucket-owner-full-control", "aws-exec-read"} {
+if h == a { R h }
+}
+FAIL true 400 "InvalidArgument|Invalid canned ACL"
+R ""
+}
+
+F allDigits(s:s)->b{
+R s == "" => false
+for i := 0; i < len(s); i++ {
+R s[i] < '0' || s[i] > '9' => false
+}
+R true
+}
+
+F validKeyURI(key:s)->b{
+R !utf8.ValidString(key) => false
+for _, r := range key {
+R r >= 0x80 && r <= 0x9f => false
+}
+R true
 }
 
 F encodeS3Key(k:s,encType:s)->s{

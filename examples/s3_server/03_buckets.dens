@@ -1,7 +1,6 @@
 M main
 // Bucket CRUD, ListObjects v1 & v2 (prefix, delimiter, pagination), ListMultipartUploads, and Batch DeleteObjects.
 
-HTTP * [lock]
 HTTP GET / listBuckets [as application/xml]
 HTTP PUT /:bucket createBucket [as application/xml]
 HTTP HEAD /:bucket headBucket [as application/xml]
@@ -36,7 +35,10 @@ nextTok = base64.StdEncoding.EncodeToString([]byte(owned[maxB-1].Name))
 owned = owned[:maxB]
 }
 var b strings.Builder
-b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListAllMyBucketsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Owner><ID>")
+_, hasUsage := ctx.QueryAll["usage"]
+ns := " xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\""
+if hasUsage { ns = "" }
+b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListAllMyBucketsResult" + ns + "><Owner><ID>")
 b.WriteString(xmlEsc(cred.UserId))
 b.WriteString("</ID><DisplayName>")
 b.WriteString(xmlEsc(cred.DisplayName))
@@ -49,6 +51,10 @@ b.WriteString(xmlEsc(bk.CreatedAt))
 b.WriteString("</CreationDate></Bucket>")
 }
 b.WriteString("</Buckets>")
+if hasUsage {
+// RGW extension (ceph/s3-tests test_account_usage): account quota summary
+b.WriteString("<Summary><QuotaMaxBytes>-1</QuotaMaxBytes><QuotaMaxBuckets>1000</QuotaMaxBuckets><QuotaMaxObjCount>-1</QuotaMaxObjCount><QuotaMaxBytesPerBucket>-1</QuotaMaxBytesPerBucket><QuotaMaxObjCountPerBucket>-1</QuotaMaxObjCountPerBucket></Summary>")
+}
 if prefix != "" { b.WriteString("<Prefix>" + xmlEsc(prefix) + "</Prefix>") }
 if nextTok != "" { b.WriteString("<ContinuationToken>" + xmlEsc(nextTok) + "</ContinuationToken>") }
 b.WriteString("</ListAllMyBucketsResult>")
@@ -58,7 +64,17 @@ R b.String()
 F createBucket(ctx:ReqCtx)->?any{
 cred := authS3(ctx)!
 name := ctx.Params["bucket"]
+if _, hasAcl := ctx.QueryAll["acl"]; hasAcl { return putBucketAcl(ctx, cred, name) }
+if _, hasVer := ctx.QueryAll["versioning"]; hasVer { return putBucketVersioning(ctx, cred, name) }
 FAIL !validBucketName(name) 400 "InvalidBucketName|The specified bucket is not valid."
+acl := cannedAcl(lowerHeaders(ctx)["x-amz-acl"])!
+type bucketConf struct {
+Loc string `xml:"LocationConstraint"`
+}
+var conf bucketConf
+if body := rawPayload(ctx); len(body) > 0 {
+FAIL xml.Unmarshal(body, &conf) != nil 400 "MalformedXML|The XML you provided was not well-formed"
+}
 existing, err := findBucket(name)
 if err == nil {
 if existing.Owner == cred.UserId {
@@ -67,37 +83,87 @@ R ""
 }
 FAIL true 409 "BucketAlreadyExists|The requested bucket name is not available."
 }
-_ = SaveBucket(Bucket{Name: name, Owner: cred.UserId, CreatedAt: nowISO()})!
+_ = SaveBucket(Bucket{Name: name, Owner: cred.UserId, CreatedAt: nowISO(), Acl: acl, Location: conf.Loc})!
 ctx.Out["Location"] = "/" + name
 R ""
 }
 
-F headBucket(ctx:ReqCtx)->?any{
-_ = authS3(ctx)!
-_, err := findBucket(ctx.Params["bucket"])
+// PUT /bucket?acl with a canned ACL in x-amz-acl (grant XML bodies are not interpreted).
+F putBucketAcl(ctx:ReqCtx,cred:Cred,name:s)->?any{
+bk, err := findBucket(name)
 FAIL err != nil 404 "NoSuchBucket|The specified bucket does not exist"
+FAIL bk.Owner != cred.UserId 403 "AccessDenied|Access Denied"
+h := lowerHeaders(ctx)["x-amz-acl"]
+FAIL h == "" 501 "NotImplemented|Only canned ACLs (x-amz-acl) are supported"
+bk.Acl = cannedAcl(h)!
+_ = SaveBucket(bk)!
+R ""
+}
+
+// PUT /bucket?versioning: only the Enabled/Suspended flag is kept (no stored versions, see README).
+F putBucketVersioning(ctx:ReqCtx,cred:Cred,name:s)->?any{
+bk, err := findBucket(name)
+FAIL err != nil 404 "NoSuchBucket|The specified bucket does not exist"
+FAIL bk.Owner != cred.UserId 403 "AccessDenied|Access Denied"
+type verConf struct {
+Status string `xml:"Status"`
+}
+var vc verConf
+FAIL xml.Unmarshal(rawPayload(ctx), &vc) != nil || (vc.Status != "Enabled" && vc.Status != "Suspended") 400 "MalformedXML|The XML you provided was not well-formed"
+bk.Versioning = vc.Status
+_ = SaveBucket(bk)!
+R ""
+}
+
+F headBucket(ctx:ReqCtx)->?any{
+cred := authOpt(ctx)!
+name := ctx.Params["bucket"]
+bk, err := findBucket(name)
+FAIL err != nil 404 "NoSuchBucket|The specified bucket does not exist"
+FAIL !canRead(cred, bk.Owner, bk.Acl) 403 "AccessDenied|Access Denied"
+if ctx.Query["read-stats"] == "true" {
+// RGW extension (ceph/s3-tests test_bucket_head_extended / test_head_bucket_usage)
+objs := listObjsInBucket(name)!
+var total int64
+for _, o := range objs { total += o.Size }
+ctx.Out["x-rgw-object-count"] = strconv.Itoa(len(objs))
+ctx.Out["x-rgw-bytes-used"] = strconv.FormatInt(total, 10)
+ctx.Out["x-rgw-quota-user-size"] = "-1"
+ctx.Out["x-rgw-quota-user-objects"] = "-1"
+ctx.Out["x-rgw-quota-max-buckets"] = "1000"
+ctx.Out["x-rgw-quota-bucket-size"] = "-1"
+ctx.Out["x-rgw-quota-bucket-objects"] = "-1"
+}
 R nil
 }
 
 F deleteBucket(ctx:ReqCtx)->?any{
-_ = authS3(ctx)!
+cred := authOpt(ctx)!
 name := ctx.Params["bucket"]
 bk, err := findBucket(name)
 FAIL err != nil 404 "NoSuchBucket|The specified bucket does not exist"
+FAIL cred.UserId == "" || cred.UserId != bk.Owner 403 "AccessDenied|Access Denied"
 objs := listObjsInBucket(name)!
 FAIL len(objs) > 0 409 "BucketNotEmpty|The bucket you tried to delete is not empty"
 DeleteBucket(bk.Id)!
+_, _ = db.Exec("DELETE FROM objects WHERE bucket = ?", name)
 ctx.Out[":status"] = "204"
 R nil
 }
 
 F getBucket(ctx:ReqCtx)->?any{
-_ = authS3(ctx)!
+cred := authOpt(ctx)!
 name := ctx.Params["bucket"]
-_, err := findBucket(name)
+bk, err := findBucket(name)
 FAIL err != nil 404 "NoSuchBucket|The specified bucket does not exist"
+FAIL !canRead(cred, bk.Owner, bk.Acl) 403 "AccessDenied|Access Denied"
 if _, hasLoc := ctx.QueryAll["location"]; hasLoc {
-R "<?xml version=\"1.0\" encoding=\"UTF-8\"?><LocationConstraint xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"></LocationConstraint>"
+R "<?xml version=\"1.0\" encoding=\"UTF-8\"?><LocationConstraint xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">" + xmlEsc(bk.Location) + "</LocationConstraint>"
+}
+if _, hasVer := ctx.QueryAll["versioning"]; hasVer {
+st := ""
+if bk.Versioning != "" { st = "<Status>" + bk.Versioning + "</Status>" }
+R "<?xml version=\"1.0\" encoding=\"UTF-8\"?><VersioningConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">" + st + "</VersioningConfiguration>"
 }
 if _, hasVer := ctx.QueryAll["versions"]; hasVer {
 return listObjectVersionsXML(name, ctx)
@@ -234,13 +300,31 @@ R b.String()
 }
 
 F listObjectVersionsXML(name:s,ctx:ReqCtx)->?any{
-objs := listObjsInBucket(name)!
+prefix := ctx.Query["prefix"]
+delim := ctx.Query["delimiter"]
+marker := ctx.Query["key-marker"]
+encType := ctx.Query["encoding-type"]
+maxKeys := parseMaxKeys(ctx.Query["max-keys"])!
+objs := listAllInBucket(name)!
+contents, prefixes, truncated, lastKey := paginateObjects(objs, prefix, delim, marker, maxKeys)
 var b strings.Builder
 b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListVersionsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">")
-b.WriteString("<Name>" + xmlEsc(name) + "</Name><Prefix></Prefix><KeyMarker></KeyMarker><VersionIdMarker></VersionIdMarker><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>")
-for _, o := range objs {
-b.WriteString("<Version><Key>" + xmlEsc(o.Key) + "</Key><VersionId>null</VersionId><IsLatest>true</IsLatest><LastModified>" + xmlEsc(o.LastModified) + "</LastModified><ETag>" + xmlEsc(o.Etag) + "</ETag><Size>" + strconv.FormatInt(o.Size, 10) + "</Size><StorageClass>STANDARD</StorageClass></Version>")
+b.WriteString("<Name>" + xmlEsc(name) + "</Name><Prefix>" + xmlEsc(prefix) + "</Prefix><KeyMarker>" + xmlEsc(marker) + "</KeyMarker><VersionIdMarker></VersionIdMarker><MaxKeys>" + strconv.Itoa(maxKeys) + "</MaxKeys>")
+if delim != "" { b.WriteString("<Delimiter>" + xmlEsc(delim) + "</Delimiter>") }
+b.WriteString("<IsTruncated>" + strconv.FormatBool(truncated) + "</IsTruncated>")
+if truncated { b.WriteString("<NextKeyMarker>" + xmlEsc(lastKey) + "</NextKeyMarker><NextVersionIdMarker>null</NextVersionIdMarker>") }
+for _, o := range contents {
+k := xmlEsc(encodeS3Key(o.Key, encType))
+if o.Deleted == 1 {
+b.WriteString("<DeleteMarker><Key>" + k + "</Key><VersionId>null</VersionId><IsLatest>true</IsLatest><LastModified>" + xmlEsc(o.LastModified) + "</LastModified></DeleteMarker>")
+continue
 }
+b.WriteString("<Version><Key>" + k + "</Key><VersionId>null</VersionId><IsLatest>true</IsLatest><LastModified>" + xmlEsc(o.LastModified) + "</LastModified><ETag>" + xmlEsc(o.Etag) + "</ETag><Size>" + strconv.FormatInt(o.Size, 10) + "</Size><StorageClass>STANDARD</StorageClass></Version>")
+}
+for _, cp := range prefixes {
+b.WriteString("<CommonPrefixes><Prefix>" + xmlEsc(encodeS3Key(cp, encType)) + "</Prefix></CommonPrefixes>")
+}
+if encType != "" { b.WriteString("<EncodingType>" + xmlEsc(encType) + "</EncodingType>") }
 b.WriteString("</ListVersionsResult>")
 R b.String()
 }
@@ -279,6 +363,7 @@ Objs  []delObj `xml:"Object"`
 }
 var req delReq
 FAIL xml.Unmarshal(rawPayload(ctx), &req) != nil 400 "MalformedXML|The XML you provided was not well-formed"
+FAIL len(req.Objs) > 1000 400 "MalformedXML|The request must contain no more than 1000 object keys"
 type delErr struct { Key, Code, Msg string }
 var deleted []string
 var delErrs []delErr
@@ -288,7 +373,7 @@ for _, item := range req.Objs {
 var id int
 var dp, etag, lm string
 var sz int64
-qErr := tx.QueryRow("SELECT id, disk_path, etag, last_modified, size FROM objects WHERE bucket = ? AND \"key\" = ?", name, item.Key).Scan(&id, &dp, &etag, &lm, &sz)
+qErr := tx.QueryRow("SELECT id, disk_path, etag, last_modified, size FROM objects WHERE bucket = ? AND \"key\" = ? AND deleted = 0", name, item.Key).Scan(&id, &dp, &etag, &lm, &sz)
 hasCond := item.ETag != "" || item.LastModifiedTime != "" || item.Size != nil
 if qErr != nil {
 if hasCond {

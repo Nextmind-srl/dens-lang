@@ -460,8 +460,11 @@ func buildAndTest(fp, customOut string) (*buildMetrics, error) {
 	}
 
 	// Write generated .go alongside benchmark for inspection if in benchmarks/
-	genOutPath := strings.TrimSuffix(fp, ".dens") + "_generated.go.txt"
-	_ = os.WriteFile(genOutPath, []byte(out.GoSource), 0644)
+	// (not for `dens build .`: it would leave a stray "._generated.go.txt" in the project folder)
+	if b := filepath.Base(fp); b != "." && b != ".." {
+		genOutPath := strings.TrimSuffix(fp, ".dens") + "_generated.go.txt"
+		_ = os.WriteFile(genOutPath, []byte(out.GoSource), 0644)
+	}
 
 	manualLines, manualChars := 0, 0
 	manualPath := strings.TrimSuffix(fp, ".dens") + "_manual.go.txt"
