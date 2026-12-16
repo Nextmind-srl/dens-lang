@@ -4,7 +4,7 @@
 
 Dens transpiles to idiomatic, `gofmt`-formatted **Go** with no runtime library to install (the few helpers a program needs are emitted as plain Go in its own package), so every program is normal Go you can read, audit and build without Dens.
 
-> **Status:** **v0.9 RC (Public Preview)** — syntax frozen ([docs/DENS_SPEC_V1.md](docs/DENS_SPEC_V1.md)), 33 codegen tests and 15 Dens RealWorld implementations (2 hand-checked + 13 written by blind agents) passing 157/157. The transpiler is still regex/heuristic-based; replacing it with a recursive-descent parser + local type inference is the milestone for v1.0. We report unfavourable numbers alongside favourable ones.
+> **Status:** **v0.9 RC (Public Preview)** — syntax frozen ([docs/DENS_SPEC_V1.md](docs/DENS_SPEC_V1.md)), 36 codegen tests and 15 Dens RealWorld implementations (2 hand-checked + 13 written by blind agents) passing 157/157. The transpiler is still regex/heuristic-based; replacing it with a recursive-descent parser + local type inference is the milestone for v1.0. We report unfavourable numbers alongside favourable ones.
 
 ---
 
@@ -154,7 +154,8 @@ dens build apps/dens_eval_harness.dens -o bin/dens_eval_harness
 - **Todo-Backend (official browser spec, 16/16):** [examples/todobackend/](examples/todobackend/) and [RESULTS.md](examples/todobackend/RESULTS.md)
 - **Order & Payment Fulfillment (`FSM` + `STORE` + `TX`, Dens vs Go, Schemathesis):** [examples/order_fulfillment/](examples/order_fulfillment/) and [RESULTS.md](examples/order_fulfillment/RESULTS.md)
 - **Sign in with Google (OpenID Connect, PKCE, RS256 verification; try it with your own client):** [examples/google_login/](examples/google_login/) and [RESULTS.md](examples/google_login/RESULTS.md)
-- **S3-Compatible Object Storage Server (AWS SigV4, streaming disk blobs, SQLite `STORE`, `FSM`+`TX` multipart; `ceph/s3-tests` 157/157 in core scope):** [examples/s3_server/](examples/s3_server/) and [RESULTS.md](examples/s3_server/RESULTS.md)
+- **S3-Compatible Object Storage Server (AWS SigV4, streaming disk blobs, browser POST policy, SQLite `STORE`, `FSM`+`TX` multipart; `ceph/s3-tests` 273/273 in core scope):** [examples/s3_server/](examples/s3_server/) and [RESULTS.md](examples/s3_server/RESULTS.md)
+- **Databases and Go libraries (Postgres, MySQL/MariaDB, Redis: how to add a driver, `STORE` dialects, every column type, bugs found):** [examples/db_matrix/](examples/db_matrix/) and [RESULTS.md](examples/db_matrix/RESULTS.md)
 - **RealWorld Report & Blind Tests:** [benchmarks/realworld/FINAL_REPORT.md](benchmarks/realworld/FINAL_REPORT.md), [benchmarks/blind/BLIND_TEST.md](benchmarks/blind/BLIND_TEST.md), [benchmarks/blind_gemini/MAINTENANCE_TEST_GEMINI.md](benchmarks/blind_gemini/MAINTENANCE_TEST_GEMINI.md), [benchmarks/blind/MAINTENANCE_TEST.md](benchmarks/blind/MAINTENANCE_TEST.md)
 - **Hidden-test LLM Harness (`H01–H06` here; `H07` is kept private as a hold-out):** [apps/dens_eval_harness.dens](apps/dens_eval_harness.dens) and [benchmarks/harnesses/](benchmarks/harnesses/)
 

@@ -201,7 +201,7 @@ user-defined operators; a second backend other than Go; implicit `if`-less rewri
    Go fragments kept as balanced token ranges. Local type inference per `F` (slices for `+=`, element types for pipelines, single-value vs `(T, error)` for `??`).
    Replaces these heuristics: `hoistPipelines`, `fallbackOnError` (+ its two lists of Go functions), `reFailStatus`, bare `.` detection,
    the closure stack, `isSliceAppendLine`, `inferMapType`.
-3. **Acceptance suite** (must pass unchanged): 33 codegen tests, 32 legacy solutions, 14 Dens RealWorld implementations (Claude's in-memory and SQLite +
+3. **Acceptance suite** (must pass unchanged): 36 codegen tests, 32 legacy solutions, 14 Dens RealWorld implementations (Claude's in-memory and SQLite +
    12 blind agents) against the official RealWorld suite 157/157, the eval harness and bench arena apps, H01–H07 hidden tests.
 4. **1.0:** tag; dataset v0.8 regenerated against 1.0; fine-tuning criterion: pass@1 ≥ base model with manual on H01–H06 **and** on hold-out H07, with fewer total tokens.
 
@@ -216,5 +216,5 @@ clear error (use a helper `F`); built-in calls (`J.obj`, `fmt.Sprintf`, …) as 
 `xs += v` inside a one-line `if`/`for` block.
 0.9.2–0.9.8 (additive, found writing `examples/`; no existing syntax changed): `ctx.Out` response headers, `ctx.QueryAll`, `ctx.Headers["Host"]`,
 `ctx.Method/Path/RawQuery`, `HTTP OPTIONS` and `HEAD`, `[stream]` + `ctx.BodyReader`, `/:key...` wildcard, `[as mime]` in brackets and raw `[]byte`/`io.Reader`
-responses, optional default for `J.int/float/bool`, `HTTPErrorBodyCtx(ctx,status,msg)` hook, `STORE` quotes reserved SQL column names, explicit `I` imports win over auto-imports and are usable in `TEST`,
+responses, optional default for `J.int/float/bool`, `HTTPErrorBodyCtx(ctx,status,msg)` hook, `ctx.Form`/`ctx.FormAll` (urlencoded + multipart text fields), `X.*` XML helpers, `STORE dialect=mysql`, NULL-tolerant `QUERY` scanning, Postgres `?`→`$n` in `List/Count/Page` WHERE, `STORE` quotes reserved SQL column names, explicit `I` imports win over auto-imports and are usable in `TEST`,
 `dens build .`.

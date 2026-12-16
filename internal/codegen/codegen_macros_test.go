@@ -579,7 +579,7 @@ QUERY countRows(tag:s)->i in db ` + "`SELECT COUNT(*) FROM t WHERE tags LIKE :ta
 		`note <> ':tag'`,
 		"func oneRow(id int) (Row, error)",
 		"func countRows(tag string) (int, error)",
-		"v.Active = (_b_active != 0)",
+		"_nz(&v.Active)", // bool columns: native BOOLEAN, 0/1 and NULL are all read
 		"json.Unmarshal([]byte(_j_tags), &v.Tags)",
 	} {
 		if !strings.Contains(out.GoSource, want) {
@@ -1154,4 +1154,113 @@ rec.Header()["x-request-id"][0] == "rid-1"
 }
 `
 	transpileAndGoTest(t, src, "ectx")
+}
+
+// v0.9.9: on Postgres the free WHERE clause of List<T>/Count<T> is written with '?' and rewritten to $1, $2, ...
+// (found by running Todo-Backend on a real Postgres 16; '?' inside string literals stays untouched).
+func TestV099PostgresListWherePlaceholders(t *testing.T) {
+	src := `M pgw
+I database/sql
+VAR pgdb:*sql.DB
+T Row(id:i,name:s,total:i,active:b)
+STORE Row in pgdb as "rows" dialect=postgres
+TEST pgw{
+_pgPlaceholders("id=? AND name='a?b' AND x>?") == "id=$1 AND name='a?b' AND x>$2"
+_pgPlaceholders("ORDER BY id") == "ORDER BY id"
+}
+`
+	out := transpileAndGoTest(t, src, "pgw")
+	if !strings.Contains(out.GoSource, "w = _pgPlaceholders(w)") {
+		t.Fatalf("List/Count must rewrite placeholders for postgres, got:\n%s", out.GoSource)
+	}
+	if !strings.Contains(out.GoSource, "total BIGINT NOT NULL DEFAULT 0") || !strings.Contains(out.GoSource, "active INTEGER NOT NULL DEFAULT 0") {
+		t.Fatalf("postgres STORE must map int (64-bit in Go) to BIGINT and bool to INTEGER, got:\n%s", out.GoSource)
+	}
+}
+
+// v0.9.9: ctx.Form / ctx.FormAll (urlencoded + multipart text fields) and X.* (XML twin of J.*).
+func TestV099FormAndXML(t *testing.T) {
+	src := `M formxml
+I net/http/httptest
+HTTP POST /login login
+HTTP POST /del del
+F login(ctx:ReqCtx)->?any{
+R J.obj("user", ctx.Form["user"], "tags", ctx.FormAll["tag"], "n", len(ctx.FormAll["tag"]))
+}
+F del(ctx:ReqCtx)->?any{
+FAIL !X.valid(ctx.Body) 400 "bad xml"
+R J.obj("keys", X.strs(ctx.Body, "Object.Key"), "quiet", X.bool(ctx.Body, "Quiet", false), "ver", X.str(ctx.Body, "Object@v", "none"))
+}
+TEST fx{
+x := "<Delete xmlns=\"http://s3\"><Quiet>true</Quiet><Object v=\"2\"><Key>a&amp;b</Key></Object><Object><Key>c</Key></Object></Delete>"
+X.valid(x)
+X.strs(x, "Object.Key")[0] == "a&b"
+X.count(x, "Object") == 2
+X.str(x, "Object@v") == "2"
+X.bool(x, "Quiet") == true
+X.int(x, "Missing", 7) == 7
+X.has(x, "Object.Key")
+X.has(x, "Nope") == false
+X.valid("<a><b></a>") == false
+X.valid("") == false
+X.esc("a<b&c") == "a&lt;b&amp;c"
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+req := httptest.NewRequest("POST", "http://t/login", strings.NewReader("user=ana&tag=a&tag=b%20c"))
+req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+rec := httptest.NewRecorder()
+mux.ServeHTTP(rec, req)
+rec.Code == 200
+J.str(rec.Body.String(), "user") == "ana"
+J.int(rec.Body.String(), "n") == 2
+J.strs(rec.Body.String(), "tags")[1] == "b c"
+mp := "--B\r\nContent-Disposition: form-data; name=\"user\"\r\n\r\nbob\r\n--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"x.txt\"\r\n\r\nDATA\r\n--B--\r\n"
+req = httptest.NewRequest("POST", "http://t/login", strings.NewReader(mp))
+req.Header.Set("Content-Type", "multipart/form-data; boundary=B")
+rec = httptest.NewRecorder()
+mux.ServeHTTP(rec, req)
+J.str(rec.Body.String(), "user") == "bob"
+req = httptest.NewRequest("POST", "http://t/del", strings.NewReader(x))
+rec = httptest.NewRecorder()
+mux.ServeHTTP(rec, req)
+rec.Code == 200
+J.strs(rec.Body.String(), "keys")[1] == "c"
+J.bool(rec.Body.String(), "quiet") == true
+req = httptest.NewRequest("POST", "http://t/del", strings.NewReader("<a>"))
+rec = httptest.NewRecorder()
+mux.ServeHTTP(rec, req)
+rec.Code == 400
+}
+`
+	transpileAndGoTest(t, src, "formxml")
+}
+
+// v0.9.9: STORE dialect=mysql (also "mariadb"): AUTO_INCREMENT key, BIGINT/DOUBLE/LONGTEXT columns, backtick-quoted
+// reserved names, LastInsertId instead of RETURNING. Verified against MySQL 9.7 (all column kinds, NULL, TX).
+func TestV099StoreMySQLDialect(t *testing.T) {
+	src := `M my
+I database/sql
+VAR db:*sql.DB
+T Row(id:i,n:i64,ok:b,x:f,name:s,order:i)
+STORE Row in db as "rows" dialect=mysql
+`
+	ast, err := parser.Parse(src, "my.dens")
+	if err != nil {
+		t.Fatalf("parse failed: %v", err)
+	}
+	out, err := codegen.Generate(ast)
+	if err != nil {
+		t.Fatalf("codegen failed: %v", err)
+	}
+	for _, want := range []string{
+		"id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY", "n BIGINT NOT NULL DEFAULT 0", "x DOUBLE NOT NULL DEFAULT 0",
+		"name LONGTEXT NOT NULL DEFAULT ('')", "`order` BIGINT NOT NULL DEFAULT 0", "LastInsertId()",
+	} {
+		if !strings.Contains(out.GoSource, want) {
+			t.Fatalf("mysql STORE: missing %q in generated Go:\n%s", want, out.GoSource)
+		}
+	}
+	if strings.Contains(out.GoSource, "RETURNING") || strings.Contains(out.GoSource, "$1") {
+		t.Fatalf("mysql STORE must not use RETURNING or $n placeholders")
+	}
 }

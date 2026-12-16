@@ -66,3 +66,6 @@ PRIMA_DI_PUBBLICARE_SU_GITHUB.md
 *.db.bak*
 .realworld_spec/
 node_modules/
+
+# Schemathesis local cache
+.schemathesis/

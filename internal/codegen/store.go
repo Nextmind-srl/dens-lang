@@ -21,6 +21,7 @@ import (
 //   - Delete<Type>Tx(tx *sql.Tx, id int) error
 //   - Count<Type>(whereSQL string, args ...any) (int, error)
 func emitStores(out *bytes.Buffer, f *parser.File, typeSet map[string]*parser.TypeDecl, fsmSet map[string]bool, imports map[string]string) error {
+	pgHelperDone := false
 	if len(f.Stores) == 0 {
 		return nil
 	}
@@ -39,6 +40,23 @@ func emitStores(out *bytes.Buffer, f *parser.File, typeSet map[string]*parser.Ty
 		tbl := st.TableName
 		db := st.DBVar
 		isPG := st.Dialect == "postgres" || st.Dialect == "pg"
+		isMy := st.Dialect == "mysql" || st.Dialect == "mariadb"
+		// column names: reserved words are quoted ("order" on SQLite/Postgres, `order` on MySQL/MariaDB)
+		qi := sqlIdent
+		if isMy {
+			qi = sqlIdentMy
+		}
+		if isPG && !pgHelperDone {
+			pgHelperDone = true
+			out.WriteString(pgPlaceholderHelper)
+		}
+		// Postgres: the free WHERE clause of List/Count is written with '?'; rewrite to $1, $2, ... at run time
+		pgw := func(v string) string {
+			if isPG {
+				return "\t" + v + " = _pgPlaceholders(" + v + ")\n"
+			}
+			return ""
+		}
 
 		ph := func(idx int) string {
 			if isPG {
@@ -57,7 +75,7 @@ func emitStores(out *bytes.Buffer, f *parser.File, typeSet map[string]*parser.Ty
 
 		for _, fd := range td.Fields {
 			col := fd.Name
-			qc := sqlIdent(col) // quoted only when the name is an SQL reserved word (e.g. "order")
+			qc := qi(col) // quoted only when the name is an SQL reserved word (e.g. "order")
 			gt, _ := goType(fd.Type)
 			if fd.Type == "enum" {
 				gt = "string"
@@ -67,6 +85,8 @@ func emitStores(out *bytes.Buffer, f *parser.File, typeSet map[string]*parser.Ty
 				hasID = true
 				if isPG {
 					colDefs = append(colDefs, "id SERIAL PRIMARY KEY")
+				} else if isMy {
+					colDefs = append(colDefs, "id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY")
 				} else {
 					colDefs = append(colDefs, "id INTEGER PRIMARY KEY AUTOINCREMENT")
 				}
@@ -77,22 +97,28 @@ func emitStores(out *bytes.Buffer, f *parser.File, typeSet map[string]*parser.Ty
 			nonPKSet = append(nonPKSet, fmt.Sprintf("%s=%s", qc, ph(len(nonPKCols))))
 			var def string
 			switch {
-			case gt == "int64":
-				if isPG {
+			case gt == "int64" || gt == "int":
+				if isPG || isMy {
 					def = qc + " BIGINT NOT NULL DEFAULT 0"
 				} else {
 					def = qc + " INTEGER NOT NULL DEFAULT 0"
 				}
-			case gt == "int" || gt == "bool":
+			case gt == "bool":
 				def = qc + " INTEGER NOT NULL DEFAULT 0"
 			case gt == "float64":
 				if isPG {
 					def = qc + " DOUBLE PRECISION NOT NULL DEFAULT 0"
+				} else if isMy {
+					def = qc + " DOUBLE NOT NULL DEFAULT 0"
 				} else {
 					def = qc + " REAL NOT NULL DEFAULT 0"
 				}
 			default:
-				def = qc + " TEXT NOT NULL DEFAULT ''"
+				if isMy {
+					def = qc + " LONGTEXT NOT NULL DEFAULT ('')" // expression default: MySQL >= 8.0.13, MariaDB >= 10.2.1 (TEXT has no literal DEFAULT before)
+				} else {
+					def = qc + " TEXT NOT NULL DEFAULT ''"
+				}
 			}
 			colDefs = append(colDefs, def)
 			alterCols = append(alterCols, def)
@@ -225,6 +251,7 @@ func emitStores(out *bytes.Buffer, f *parser.File, typeSet map[string]*parser.Ty
 		fmt.Fprintf(out, "func List%s(whereSQL string, args ...any) ([]%s, error) {\n", tName, tName)
 		fmt.Fprintf(out, "\tq := %q\n", fmt.Sprintf("SELECT %s FROM %s", strings.Join(allCols, ", "), tbl))
 		fmt.Fprintf(out, "\tw := strings.TrimSpace(whereSQL)\n")
+		out.WriteString(pgw("w"))
 		fmt.Fprintf(out, "\tif w == \"\" {\n")
 		if hasID {
 			fmt.Fprintf(out, "\t\tq += \" ORDER BY id DESC\"\n")
@@ -260,7 +287,11 @@ func emitStores(out *bytes.Buffer, f *parser.File, typeSet map[string]*parser.Ty
 		// 6. Count<Type>(whereSQL string, args ...any) (int, error)
 		fmt.Fprintf(out, "func Count%s(whereSQL string, args ...any) (int, error) {\n", tName)
 		fmt.Fprintf(out, "\tq := %q\n", fmt.Sprintf("SELECT COUNT(*) FROM %s", tbl))
-		fmt.Fprintf(out, "\tif w := strings.TrimSpace(whereSQL); w != \"\" {\n\t\tq += \" WHERE \" + w\n\t}\n")
+		fmt.Fprintf(out, "\tif w := strings.TrimSpace(whereSQL); w != \"\" {\n")
+		if isPG {
+			fmt.Fprintf(out, "\t\tw = _pgPlaceholders(w)\n")
+		}
+		fmt.Fprintf(out, "\t\tq += \" WHERE \" + w\n\t}\n")
 		fmt.Fprintf(out, "\tvar c int\n\terr := %s.QueryRow(q, args...).Scan(&c)\n\treturn c, err\n}\n\n", db)
 	}
 	return nil
@@ -284,6 +315,7 @@ func emitQueries(out *bytes.Buffer, f *parser.File, typeSet map[string]*parser.T
 		return nil
 	}
 	addImportIfMissing(imports, "database/sql")
+	out.WriteString(nullZeroHelper)
 	// Inherit dialect from STORE declarations on the same db var when QUERY omits dialect=
 	dbDialects := map[string]string{}
 	for _, st := range f.Stores {
@@ -344,7 +376,7 @@ func emitQueries(out *bytes.Buffer, f *parser.File, typeSet map[string]*parser.T
 			}
 			// scalar
 			fmt.Fprintf(out, "func %s(%s) (%s, error) {\n\tvar v %s\n", q.Name, strings.Join(params, ", "), elemGo, elemGo)
-			fmt.Fprintf(out, "\terr := %s.QueryRow(%q%s).Scan(&v)\n\treturn v, err\n}\n\n", q.DBVar, sqlText, argList)
+			fmt.Fprintf(out, "\terr := %s.QueryRow(%q%s).Scan(_nz(&v))\n\treturn v, err\n}\n\n", q.DBVar, sqlText, argList)
 			continue
 		}
 		pre, targets, post := scanParts(td, fsmSet, imports)
@@ -383,23 +415,21 @@ func scanParts(td *parser.TypeDecl, fsmSet map[string]bool, imports map[string]s
 		pf := "v." + pascal(fd.Name)
 		switch {
 		case gt == "bool":
-			tmp := "_b_" + fd.Name
-			pre = append(pre, "var "+tmp+" int")
-			targets = append(targets, "&"+tmp)
-			post = append(post, fmt.Sprintf("%s = (%s != 0)", pf, tmp))
+			// native BOOLEAN (Postgres), 0/1 integers (SQLite, MySQL) and NULL are all accepted
+			targets = append(targets, "_nz(&"+pf+")")
 		case isJSONCol(gt):
 			addImportIfMissing(imports, "encoding/json")
 			tmp := "_j_" + fd.Name
 			pre = append(pre, "var "+tmp+" string")
-			targets = append(targets, "&"+tmp)
+			targets = append(targets, "_nz(&"+tmp+")")
 			post = append(post, fmt.Sprintf("_ = json.Unmarshal([]byte(%s), &%s)", tmp, pf))
 		case fsmSet[gt]:
 			tmp := "_s_" + fd.Name
 			pre = append(pre, "var "+tmp+" string")
-			targets = append(targets, "&"+tmp)
+			targets = append(targets, "_nz(&"+tmp+")")
 			post = append(post, fmt.Sprintf("%s = %s(%s)", pf, gt, tmp))
 		default:
-			targets = append(targets, "&"+pf)
+			targets = append(targets, "_nz(&"+pf+")")
 		}
 	}
 	return
@@ -414,6 +444,23 @@ var sqlReserved = map[string]bool{"order": true, "group": true, "user": true, "s
 	"when": true, "then": true, "else": true, "all": true, "as": true, "create": true, "drop": true, "alter": true,
 	"column": true, "unique": true, "having": true, "distinct": true, "exists": true, "between": true, "with": true}
 
+// sqlReservedMy are the extra MySQL/MariaDB reserved words (on top of sqlReserved) that cannot be bare column names.
+var sqlReservedMy = map[string]bool{"range": true, "rank": true, "condition": true, "usage": true, "read": true, "write": true,
+	"lock": true, "interval": true, "match": true, "option": true, "row": true, "rows": true, "system": true, "window": true,
+	"function": true, "trigger": true, "analyze": true, "explain": true, "show": true, "describe": true, "release": true,
+	"schema": true, "database": true, "databases": true, "load": true, "kill": true, "leave": true, "loop": true, "repeat": true,
+	"signal": true, "status": false, "force": true, "ignore": true, "keys": true, "procedure": true, "mod": true, "div": true,
+	"xor": true, "cube": true, "groups": true, "lead": true, "lag": true, "over": true, "partition": true, "recursive": true, "grant": true}
+
+// sqlIdentMy quotes with backticks (MySQL/MariaDB) when the name is reserved there.
+func sqlIdentMy(name string) string {
+	n := strings.ToLower(name)
+	if sqlReserved[n] || sqlReservedMy[n] {
+		return "`" + name + "`"
+	}
+	return name
+}
+
 // sqlIdent quotes a column name only when it is a reserved word, so existing unquoted names keep their behaviour
 // (Postgres folds unquoted identifiers to lowercase; quoting every name would break hand-written WHERE clauses).
 func sqlIdent(name string) string {
@@ -422,3 +469,43 @@ func sqlIdent(name string) string {
 	}
 	return name
 }
+
+// pgPlaceholderHelper is emitted once when a Postgres STORE exists: the free WHERE clause of List<T>/Count<T>
+// is written with '?' by the user; Postgres wants $1, $2, ... ('?' inside string literals is left alone,
+// and so is a clause that already uses $n).
+const pgPlaceholderHelper = `func _pgPlaceholders(w string) string {
+	var sb strings.Builder
+	n, inStr := 0, false
+	for i := 0; i < len(w); i++ {
+		c := w[i]
+		if c == '\'' {
+			inStr = !inStr
+		}
+		if c == '?' && !inStr {
+			n++
+			sb.WriteString("$" + strconv.Itoa(n))
+			continue
+		}
+		sb.WriteByte(c)
+	}
+	return sb.String()
+}
+
+`
+
+// nullZeroHelper is emitted with every QUERY: result columns are scanned through _nz, so a NULL (LEFT JOIN, aggregate over
+// no rows, nullable column) reads as the zero value (0, "", false) and a native BOOLEAN reads as a bool.
+const nullZeroHelper = `type _nzScan[T any] struct{ p *T }
+
+func (s _nzScan[T]) Scan(src any) error {
+	var n sql.Null[T]
+	if err := n.Scan(src); err != nil {
+		return err
+	}
+	*s.p = n.V
+	return nil
+}
+
+func _nz[T any](p *T) sql.Scanner { return _nzScan[T]{p} }
+
+`

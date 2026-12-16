@@ -2,8 +2,11 @@ package codegen
 
 import (
 	"bytes"
+	"regexp"
 	"strings"
 )
+
+var reXUse = regexp.MustCompile("\\bX\\.(str|strs|int|float|bool|has|count|valid|esc)\\(")
 
 // emitBuiltins appends on-demand standard runtime helpers (J, NET, SH) only when
 // referenced in the module body, keeping generated Go binaries lean.
@@ -17,6 +20,20 @@ func emitBuiltins(body *bytes.Buffer, imports map[string]string) {
 		addImportIfMissing(imports, "strings")
 		addImportIfMissing(imports, "sync")
 		body.WriteString(builtinJSON)
+	}
+
+	if reXUse.MatchString(code) {
+		for _, im := range []string{"encoding/xml", "io", "strconv", "strings", "sync"} {
+			addImportIfMissing(imports, im)
+		}
+		body.WriteString(builtinXML)
+	}
+
+	if strings.Contains(code, "_parseForm(") {
+		for _, im := range []string{"bytes", "io", "mime", "mime/multipart", "net/url"} {
+			addImportIfMissing(imports, im)
+		}
+		body.WriteString(builtinForm)
 	}
 
 	if strings.Contains(code, "_densOr(") {
@@ -576,6 +593,8 @@ type ReqCtx struct {
 	Params   map[string]string
 	Query    map[string]string   // first value of each query parameter
 	QueryAll map[string][]string // every value of each query parameter (?tags=a&tags=b)
+	Form     map[string]string   // first value of each form field (urlencoded or multipart text fields; empty otherwise)
+	FormAll  map[string][]string // every value of each form field
 	Headers  map[string]string
 	Out        map[string]string // response headers: ctx.Out["Allow"] = "GET" (ctx.Out[":status"] overrides status code)
 	Body       string            // raw request body (empty on [stream] routes; use BodyReader instead)

@@ -564,7 +564,7 @@ func Generate(f *parser.File) (*Output, error) {
 					fmt.Fprintf(&body, "\t\t_ctx.BodyReader = r.Body\n")
 				} else {
 					addImp("bytes")
-					fmt.Fprintf(&body, "\t\t_rawBody, _ := io.ReadAll(r.Body)\n\t\t_ctx.Body = string(_rawBody)\n\t\tr.Body = io.NopCloser(bytes.NewReader(_rawBody))\n\t\t_ctx.BodyReader = r.Body\n")
+					fmt.Fprintf(&body, "\t\t_rawBody, _ := io.ReadAll(r.Body)\n\t\t_ctx.Body = string(_rawBody)\n\t\t_ctx.Form, _ctx.FormAll = _parseForm(r.Header.Get(\"Content-Type\"), _rawBody)\n\t\tr.Body = io.NopCloser(bytes.NewReader(_rawBody))\n\t\t_ctx.BodyReader = r.Body\n")
 				}
 				fmt.Fprintf(&body, "\t\tfor _hk, _hv := range r.Header {\n\t\t\tif len(_hv) > 0 {\n\t\t\t\t_ctx.Headers[_hk] = _hv[0]\n\t\t\t}\n\t\t}\n\t\t_ctx.Headers[\"Host\"] = r.Host\n")
 			}
@@ -2898,7 +2898,7 @@ func checkNestedPipeline(stage string) error {
 
 // knownCallTypes: result types of built-in calls usable as a map-stage value (`@(J.obj(...))`).
 var knownCallTypes = map[string]string{
-	"J.obj(": "map[string]any", "J.str(": "string", "J.strs(": "[]string", "J.encode(": "string",
+	"J.obj(": "map[string]any", "J.str(": "string", "J.strs(": "[]string", "J.encode(": "string", "X.str(": "string", "X.strs(": "[]string", "X.esc(": "string",
 	"fmt.Sprintf(": "string", "fmt.Sprint(": "string", "strconv.Itoa(": "string", "strings.ToLower(": "string",
 	"strings.ToUpper(": "string", "strings.TrimSpace(": "string", "strings.Join(": "string", "len(": "int",
 }
