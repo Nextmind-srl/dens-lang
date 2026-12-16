@@ -1,0 +1,38 @@
+M main
+I database/sql
+USE _ "github.com/go-sql-driver/mysql"
+
+T Rec(id:i,n32:i,n64:i64,cents:money,ratio:f,flag:b,name:s,born:d,seen:ts,tags:[]s,nums:[]i,meta:{s:s},order:i,user:s,group:s,rank:i)
+STORE Rec in db as "recs" dialect=mysql
+VAR db:*sql.DB
+
+T Nat(ctinyint:i,csmallint:i,cmediumint:i,cint:i,cbigint:i64,cdecimal:f,cfloat:f,cdouble:f,cbit:s,cbool:b,cchar:s,cvarchar:s,ctinytext:s,ctext:s,cmediumtext:s,clongtext:s,cbinary:s,cvarbinary:s,ctinyblob:s,cblob:s,cdate:s,ctime:s,cdatetime:s,ctimestamp:s,cyear:i,cenum:s,cset:s,cjson:s,cpoint:s,cuint:i64,cubigint:s)
+QUERY allNat()->[]Nat in db "SELECT ctinyint,csmallint,cmediumint,cint,cbigint,cdecimal,cfloat,cdouble,cbit,cbool,cchar,cvarchar,ctinytext,ctext,cmediumtext,clongtext,cbinary,cvarbinary,ctinyblob,cblob,cdate,ctime,cdatetime,ctimestamp,cyear,cenum,cset,cjson,ST_AsText(cpoint),cuint,cubigint FROM nat ORDER BY ctinyint IS NULL, ctinyint"
+
+F openDB(dsn:s)->?{
+d := sql.Open("mysql", dsn)!
+db = d
+InitRecTable()!
+R nil
+}
+
+// the test database is cleaned of this example's tables only (never other tables)
+F resetDB()->?{
+_ = db.Exec("DROP TABLE IF EXISTS recs, nat, nw")!
+R nil
+}
+
+F txOK()->?{
+TX in db {
+_ = tx.Exec("INSERT INTO recs (name) VALUES (?)", "in-tx")!
+}
+R nil
+}
+
+F txFail()->?{
+TX in db {
+_ = tx.Exec("INSERT INTO recs (name) VALUES (?)", "rolled")!
+_ = tx.Exec("INSERT INTO nonexistent VALUES (1)")!
+}
+R nil
+}

@@ -1,0 +1,117 @@
+M main
+I context
+I strconv
+I time
+I github.com/redis/go-redis/v9
+
+// Redis as a NoSQL store: Dens has no STORE for it, so the Go client is used directly (any Go module works via I).
+VAR rdb:*redis.Client
+VAR bg:context.Context=context.Background()
+
+HTTP PUT /kv/:key putKey [status=204]
+HTTP GET /kv/:key getKey
+HTTP DELETE /kv/:key delKey [status=204]
+HTTP POST /counter/:name incr
+HTTP POST /board/:name addScore [status=201]
+HTTP GET /board/:name top
+HTTP POST /queue/:name push [status=201]
+HTTP POST /queue/:name/pop pop
+HTTP PUT /user/:id putUser [status=204]
+HTTP GET /user/:id getUser
+HTTP POST /tags/:item addTags [status=201]
+HTTP GET /tags/:item getTags
+
+F openRedis(network:s,addr:s)->?{
+c := redis.NewClient(&redis.Options{Network: network, Addr: addr})
+c.Ping(bg).Err()!
+rdb = c
+R nil
+}
+
+F putKey(ctx:ReqCtx)->?any{
+n, _ := strconv.Atoi(ctx.Query["ttl"])
+rdb.Set(bg, ctx.Params["key"], ctx.Body, time.Duration(n)*time.Second).Err()!
+R nil
+}
+
+F getKey(ctx:ReqCtx)->?any{
+v, err := rdb.Get(bg, ctx.Params["key"]).Result()
+FAIL err == redis.Nil 404 "key: not found"
+FAIL err != nil 500 "redis error"
+ttl := -1
+if d := rdb.TTL(bg, ctx.Params["key"]).Val(); d > 0 { ttl = int(d.Seconds()) }
+R J.obj("key", ctx.Params["key"], "value", v, "ttl", ttl)
+}
+
+F delKey(ctx:ReqCtx)->?any{
+rdb.Del(bg, ctx.Params["key"]).Err()!
+R nil
+}
+
+F incr(ctx:ReqCtx)->?any{
+n, err := rdb.Incr(bg, "counter:"+ctx.Params["name"]).Result()
+FAIL err != nil 500 "redis error"
+R J.obj("name", ctx.Params["name"], "value", n)
+}
+
+F addScore(ctx:ReqCtx)->?any{
+member := J.str(ctx.Body, "member")
+FAIL member == "" 422 "member: can't be blank"
+rdb.ZAdd(bg, "board:"+ctx.Params["name"], redis.Z{Score: J.float(ctx.Body, "score"), Member: member}).Err()!
+R J.obj("member", member)
+}
+
+F top(ctx:ReqCtx)->?any{
+n := 3
+if q, e := strconv.Atoi(ctx.Query["top"]); e == nil && q > 0 { n = q }
+zs, err := rdb.ZRevRangeWithScores(bg, "board:"+ctx.Params["name"], 0, int64(n-1)).Result()
+FAIL err != nil 500 "redis error"
+out := []any{}
+for _, z := range zs {
+out = append(out, J.obj("member", z.Member, "score", z.Score))
+}
+R out
+}
+
+F push(ctx:ReqCtx)->?any{
+n, err := rdb.LPush(bg, "queue:"+ctx.Params["name"], ctx.Body).Result()
+FAIL err != nil 500 "redis error"
+R J.obj("length", n)
+}
+
+F pop(ctx:ReqCtx)->?any{
+v, err := rdb.RPop(bg, "queue:"+ctx.Params["name"]).Result()
+FAIL err == redis.Nil 404 "queue: empty"
+FAIL err != nil 500 "redis error"
+R J.obj("item", v)
+}
+
+F putUser(ctx:ReqCtx)->?any{
+rdb.HSet(bg, "user:"+ctx.Params["id"], "name", J.str(ctx.Body, "name"), "age", J.int(ctx.Body, "age"), "admin", J.bool(ctx.Body, "admin")).Err()!
+R nil
+}
+
+F getUser(ctx:ReqCtx)->?any{
+m, err := rdb.HGetAll(bg, "user:"+ctx.Params["id"]).Result()
+FAIL err != nil 500 "redis error"
+FAIL len(m) == 0 404 "user: not found"
+age, _ := strconv.Atoi(m["age"])
+R J.obj("id", ctx.Params["id"], "name", m["name"], "age", age, "admin", m["admin"] == "1")
+}
+
+F addTags(ctx:ReqCtx)->?any{
+ts := J.strs(ctx.Body, "tags")
+FAIL len(ts) == 0 422 "tags: can't be empty"
+args := []any{}
+for _, t := range ts { args = append(args, t) }
+n, err := rdb.SAdd(bg, "tags:"+ctx.Params["item"], args...).Result()
+FAIL err != nil 500 "redis error"
+R J.obj("added", n)
+}
+
+F getTags(ctx:ReqCtx)->?any{
+ts, err := rdb.SMembers(bg, "tags:"+ctx.Params["item"]).Result()
+FAIL err != nil 500 "redis error"
+sort.Strings(ts)
+R ts
+}

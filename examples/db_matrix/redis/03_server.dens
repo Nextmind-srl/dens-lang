@@ -1,0 +1,12 @@
+M main
+
+F main(){
+port, addr := os.Getenv("PORT"), os.Getenv("REDIS_ADDR")
+port = ? port == "" => "8080"
+addr = ? addr == "" => "localhost:6379"
+openRedis("tcp", addr) !! e => log.Fatal(e)
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+fmt.Println("redis api (dens + redis) listening on :" + port)
+log.Fatal(http.ListenAndServe(":"+port, mux))
+}

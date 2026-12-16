@@ -1,0 +1,188 @@
+M main
+I math
+I os
+
+// PG_DSN: "host=localhost port=5432 user=postgres password=postgres dbname=dens_test sslmode=disable"
+F dsn()->s{
+d := os.Getenv("PG_DSN")
+d = ? d == "" => "host=/tmp/pgdata user=postgres dbname=dens_test sslmode=disable"
+R d
+}
+
+TEST ints{
+openDB(dsn()) == nil
+resetDB() == nil
+InitRecTable() == nil
+r, err := SaveRec(Rec{N32: 2147483647, N64: 9223372036854775807, Cents: 99900000000, Name: "a"})
+err == nil
+g, err2 := GetRec(r.Id)
+err2 == nil
+g.N32 == 2147483647
+g.N64 == 9223372036854775807
+g.Cents == 99900000000
+r2, err3 := SaveRec(Rec{N64: -9223372036854775808, N32: -2147483648, Cents: -5, Name: "b"})
+err3 == nil
+g2, _ := GetRec(r2.Id)
+g2.N64 == -9223372036854775808
+g2.N32 == -2147483648
+g2.Cents == -5
+}
+
+TEST floats{
+openDB(dsn()) == nil
+vals := []float64{0.1, 1e308, 5e-324, 3.141592653589793, -2.5, 0, 123456789.123456789}
+for _, v := range vals {
+r, err := SaveRec(Rec{Ratio: v, Name: "f"})
+err == nil
+g, _ := GetRec(r.Id)
+g.Ratio == v
+}
+r, err := SaveRec(Rec{Ratio: math.Inf(1), Name: "inf"})
+err == nil
+g, _ := GetRec(r.Id)
+math.IsInf(g.Ratio, 1)
+r, err = SaveRec(Rec{Ratio: math.NaN(), Name: "nan"})
+err == nil
+g, _ = GetRec(r.Id)
+math.IsNaN(g.Ratio)
+}
+
+TEST bools{
+openDB(dsn()) == nil
+r, _ := SaveRec(Rec{Flag: true, Name: "t"})
+g, _ := GetRec(r.Id)
+g.Flag == true
+r.Flag = false
+_, err := SaveRec(r)
+err == nil
+g, _ = GetRec(r.Id)
+g.Flag == false
+}
+
+TEST strings{
+openDB(dsn()) == nil
+cases := []string{"", "plain", "it's \"quoted\" \\ back", "x'; DROP TABLE recs; --", "line1\nline2\ttab\r\n", "çàè ß ñ 日本語 한국어 العربية", "emoji 😀🚀👨‍👩‍👧", strings.Repeat("A", 1<<20), "?", "$1", ":name", "%_"}
+for _, c := range cases {
+r, err := SaveRec(Rec{Name: c, Born: c, User: c, Group: c})
+err == nil
+g, _ := GetRec(r.Id)
+g.Name == c
+g.Born == c
+g.User == c
+g.Group == c
+}
+}
+
+TEST nulchar{
+openDB(dsn()) == nil
+_, err := SaveRec(Rec{Name: "a\x00b"})
+err != nil
+}
+
+TEST jsoncols{
+openDB(dsn()) == nil
+r, err := SaveRec(Rec{Tags: []string{"a", "b c", "日本", "q\"uote"}, Nums: []int{1, -2, 9007199254740993}, Meta: map[string]string{"k": "v", "é": "ü"}, Name: "j"})
+err == nil
+g, _ := GetRec(r.Id)
+len(g.Tags) == 4
+g.Tags[3] == "q\"uote"
+g.Nums[2] == 9007199254740993
+g.Meta["é"] == "ü"
+r, _ = SaveRec(Rec{Name: "empty"})
+g, _ = GetRec(r.Id)
+len(g.Tags) == 0
+len(g.Meta) == 0
+}
+
+TEST crud{
+openDB(dsn()) == nil
+_, xerr := db.Exec("DELETE FROM recs")
+xerr == nil
+a, _ := SaveRec(Rec{Name: "alpha", N32: 1, Order: 3})
+b, _ := SaveRec(Rec{Name: "beta", N32: 2, Order: 2})
+SaveRec(Rec{Name: "gamma", N32: 2, Order: 1})
+a.Name = "ALPHA"
+_, err := SaveRec(a)
+err == nil
+g, _ := GetRec(a.Id)
+g.Name == "ALPHA"
+n, _ := CountRec("n32 = ?", 2)
+n == 2
+xs, _ := ListRec("n32 = ? ORDER BY \"order\"", 2)
+len(xs) == 2
+xs[0].Name == "gamma"
+ps, tot, err2 := PageRec("n32 >= ?", 2, 1, 2)
+err2 == nil
+tot == 2
+len(ps) == 1
+xs, _ = ListRec("name = ? AND n32 = ?", "beta", 2)
+len(xs) == 1
+xs, _ = ListRec("name = 'it?s'")
+len(xs) == 0
+DeleteRec(b.Id) == nil
+_, err = GetRec(b.Id)
+err != nil
+}
+
+TEST tx{
+openDB(dsn()) == nil
+_, xerr := db.Exec("DELETE FROM recs")
+xerr == nil
+txOK() == nil
+n, _ := CountRec("name = ?", "in-tx")
+n == 1
+txFail() != nil
+n, _ = CountRec("name = ?", "rolled")
+n == 0
+}
+
+TEST native{
+openDB(dsn()) == nil
+_, xerr := db.Exec("DROP TABLE IF EXISTS nat")
+xerr == nil
+_, xerr = db.Exec("DROP TYPE IF EXISTS mood; DROP TYPE IF EXISTS pair")
+xerr == nil
+_, xerr = db.Exec("CREATE TYPE mood AS ENUM ('sad','ok','happy')")
+xerr == nil
+_, xerr = db.Exec("CREATE TYPE pair AS (a int, b text)")
+xerr == nil
+_, xerr = db.Exec("CREATE TABLE nat (csmallint smallint, cint integer, cbigint bigint, cnumeric numeric(20,5), creal real, cdouble double precision, cmoney money, cchar char(5), cvarchar varchar(10), ctext text, cbytea bytea, cbool boolean, cdate date, ctime time, ctimetz timetz, ctimestamp timestamp, ctimestamptz timestamptz, cinterval interval, cuuid uuid, cjson json, cjsonb jsonb, cinet inet, ccidr cidr, cmacaddr macaddr, cbit bit(4), cvarbit varbit(8), cint4range int4range, cdaterange daterange, ctsvector tsvector, cpoint point, cintarr integer[], ctextarr text[], cenum mood, ccomp pair)")
+xerr == nil
+_, xerr = db.Exec("INSERT INTO nat VALUES (32767, 2147483647, 9223372036854775807, 12345.67891, 1.5, 2.25, 12.34, 'ab', 'varchar', 'text ñ', '\\xdeadbeef', true, '2024-02-29', '13:45:10', '13:45:10+02', '2024-02-29 13:45:10', '2024-02-29 13:45:10+00', '1 year 2 mons 3 days', 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', '{\"a\": [1,2]}', '{\"b\":  {\"c\": null}}', '192.168.0.1/24', '10.1.0.0/16', '08:00:2b:01:02:03', B'1010', B'101', '[1,10)', '[2024-01-01,2024-02-01)', 'fat cat', '(1.5,-2)', '{1,2,3}', '{\"a b\",c}', 'happy', '(7,\"x y\")')")
+xerr == nil
+_, xerr = db.Exec("INSERT INTO nat (csmallint) VALUES (NULL)")
+xerr == nil
+rows, err := allNat()
+err == nil
+len(rows) == 2
+r := rows[0]
+fmt.Printf("%+v\n", r)
+r.Csmallint == 32767
+r.Cint == 2147483647
+r.Cbigint == 9223372036854775807
+r.Cnumeric == 12345.67891
+r.Cbool == true
+r.Cuuid == "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"
+}
+
+TEST nativewrite{
+openDB(dsn()) == nil
+_, e0 := db.Exec("DROP TABLE IF EXISTS nw")
+e0 == nil
+_, e1 := db.Exec("CREATE TABLE nw (id serial primary key, u uuid, ts timestamptz, j jsonb, ip inet, ia integer[], d date, n numeric(30,10), b boolean, bi bigint)")
+e1 == nil
+_, e2 := db.Exec("INSERT INTO nw (u, ts, j, ip, ia, d, n, b, bi) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)", "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11", "2024-02-29T13:45:10+01:00", "{\"k\":[1,2]}", "10.0.0.1", "{1,2,3}", "2024-02-29", "12345678901234567890.1234567890", true, int64(9223372036854775807))
+e2 == nil
+var s1, s2, s3, s4, s5, s6 string
+var bb bool
+var bg int64
+e3 := db.QueryRow("SELECT u::text, ts::text, j->'k'->>1, ip::text, ia[3]::text, n::text, b, bi FROM nw").Scan(&s1, &s2, &s3, &s4, &s5, &s6, &bb, &bg)
+e3 == nil
+s3 == "2"
+s5 == "3"
+s6 == "12345678901234567890.1234567890"
+bb == true
+bg == 9223372036854775807
+_, e4 := db.Exec("INSERT INTO nw (u) VALUES ($1)", "not-a-uuid")
+e4 != nil
+}

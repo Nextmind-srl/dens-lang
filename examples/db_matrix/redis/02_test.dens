@@ -1,0 +1,74 @@
+M main
+I net/http/httptest
+I os
+I sort
+I sync
+I time
+
+TEST redisapi{
+openRedis(os.Getenv("REDIS_NET"), os.Getenv("REDIS_ADDR")) == nil
+rdb.FlushAll(bg).Err() == nil
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+call := func(method, path, body string) (int, string) {
+req := httptest.NewRequest(method, "http://t"+path, strings.NewReader(body))
+rec := httptest.NewRecorder()
+mux.ServeHTTP(rec, req)
+return rec.Code, rec.Body.String()
+}
+code, _ := call("GET", "/kv/a", "")
+code == 404
+code, _ = call("PUT", "/kv/a?ttl=100", "héllo 日本 \"q\"")
+code == 204
+code, body := call("GET", "/kv/a", "")
+code == 200
+J.str(body, "value") == "héllo 日本 \"q\""
+(J.int(body, "ttl") > 90) == true
+code, _ = call("PUT", "/kv/forever", "x")
+code, body = call("GET", "/kv/forever", "")
+J.int(body, "ttl") == -1
+var wg sync.WaitGroup
+for i := 0; i < 100; i++ {
+wg.Add(1)
+go func() {
+defer wg.Done()
+call("POST", "/counter/hits", "")
+}()
+}
+wg.Wait()
+code, body = call("POST", "/counter/hits", "")
+J.int(body, "value") == 101
+call("POST", "/board/g", "{\"member\":\"ann\",\"score\":10.5}")
+call("POST", "/board/g", "{\"member\":\"bob\",\"score\":99}")
+call("POST", "/board/g", "{\"member\":\"cy\",\"score\":50}")
+code, _ = call("POST", "/board/g", "{\"score\":1}")
+code == 422
+code, body = call("GET", "/board/g?top=2", "")
+code == 200
+J.str(body, "0.member") == "bob"
+J.int(body, "0.score") == 99
+J.str(body, "1.member") == "cy"
+J.str(body, "2.member") == ""
+call("POST", "/queue/q", "one")
+call("POST", "/queue/q", "two")
+code, body = call("POST", "/queue/q/pop", "")
+J.str(body, "item") == "one"
+code, body = call("POST", "/queue/q/pop", "")
+J.str(body, "item") == "two"
+code, _ = call("POST", "/queue/q/pop", "")
+code == 404
+code, _ = call("PUT", "/user/7", "{\"name\":\"Ana\",\"age\":31,\"admin\":true}")
+code == 204
+code, body = call("GET", "/user/7", "")
+J.str(body, "name") == "Ana"
+J.int(body, "age") == 31
+J.bool(body, "admin") == true
+code, _ = call("GET", "/user/8", "")
+code == 404
+call("POST", "/tags/x", "{\"tags\":[\"b\",\"a\",\"b\"]}")
+code, body = call("GET", "/tags/x", "")
+J.str(body, "0") == "a"
+J.str(body, "1") == "b"
+J.str(body, "2") == ""
+time.Sleep(time.Millisecond)
+}

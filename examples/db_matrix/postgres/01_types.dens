@@ -1,0 +1,40 @@
+M main
+I database/sql
+USE _ "github.com/lib/pq"
+
+T Rec(id:i,n32:i,n64:i64,cents:money,ratio:f,flag:b,name:s,born:d,seen:ts,tags:[]s,nums:[]i,meta:{s:s},order:i,user:s,group:s)
+STORE Rec in db as "recs" dialect=postgres
+VAR db:*sql.DB
+
+T Nat(csmallint:i,cint:i,cbigint:i64,cnumeric:f,creal:f,cdouble:f,cmoney:s,cchar:s,cvarchar:s,ctext:s,cbytea:s,cbool:b,cdate:s,ctime:s,ctimetz:s,ctimestamp:s,ctimestamptz:s,cinterval:s,cuuid:s,cjson:s,cjsonb:s,cinet:s,ccidr:s,cmacaddr:s,cbit:s,cvarbit:s,cint4range:s,cdaterange:s,ctsvector:s,cpoint:s,cintarr:s,ctextarr:s,cenum:s,ccomp:s)
+QUERY allNat()->[]Nat in db dialect=postgres "SELECT csmallint,cint,cbigint,cnumeric,creal,cdouble,cmoney,cchar,cvarchar,ctext,cbytea,cbool,cdate,ctime,ctimetz,ctimestamp,ctimestamptz,cinterval,cuuid,cjson,cjsonb,cinet,ccidr,cmacaddr,cbit,cvarbit,cint4range,cdaterange,ctsvector,cpoint,cintarr,ctextarr,cenum,ccomp FROM nat"
+
+// the test database is cleaned of this example's tables only (never other tables)
+F resetDB()->?{
+_ = db.Exec("DROP TABLE IF EXISTS recs, nat, nw")!
+_ = db.Exec("DROP TYPE IF EXISTS mood")!
+_ = db.Exec("DROP TYPE IF EXISTS pair")!
+R nil
+}
+
+F openDB(dsn:s)->?{
+d := sql.Open("postgres", dsn)!
+db = d
+InitRecTable()!
+R nil
+}
+
+F txOK()->?{
+TX in db {
+_ = tx.Exec("INSERT INTO recs (name) VALUES ($1)", "in-tx")!
+}
+R nil
+}
+
+F txFail()->?{
+TX in db {
+_ = tx.Exec("INSERT INTO recs (name) VALUES ($1)", "rolled")!
+_ = tx.Exec("INSERT INTO nonexistent VALUES (1)")!
+}
+R nil
+}
