@@ -69,3 +69,6 @@ node_modules/
 
 # Schemathesis local cache
 .schemathesis/
+
+# release binaries (attached to GitHub releases, not committed)
+dist/

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,7 +22,23 @@ import (
 	"github.com/Nextmind-srl/dens-lang/internal/webserver"
 )
 
-const version = "0.9.1"
+// version is set at build time for the release binaries: go build -ldflags "-X main.version=0.9.0-rc.7".
+var version string
+
+var reReleaseTag = regexp.MustCompile(`^v\d+\.\d+\.\d+(-(rc|beta|alpha)\.\d+)?$`)
+
+// appVersion: the -ldflags value if present; else the module version when installed with
+// `go install github.com/Nextmind-srl/dens-lang/cmd/dens@vX.Y.Z`; else a marker for a source build.
+func appVersion() string {
+	if version != "" {
+		return version
+	}
+	// only a real release tag counts: a pseudo-version ("v0.9.0-rc.7.0.2026...+dirty") from a local build does not
+	if bi, ok := debug.ReadBuildInfo(); ok && reReleaseTag.MatchString(bi.Main.Version) {
+		return strings.TrimPrefix(bi.Main.Version, "v")
+	}
+	return "0.9.0-rc.7+src"
+}
 
 func usage() {
 	fmt.Printf(`⚡ Dens v%s — AI-Native Dense Language Transpiler & Web Application Server
@@ -40,7 +57,7 @@ Comandi:
   dens bench   [benchmarks_dir]             Esegue i benchmark, verifica test e genera REPORT.md
   dens serve   [--mode=dev|prod] [--port=8090] [--apps=examples/webapps] [--app=<mod>]
                                             Avvia il Dens Web Application Server
-`, version, runtime.GOOS, runtime.GOARCH)
+`, appVersion(), runtime.GOOS, runtime.GOARCH)
 }
 
 func main() {
@@ -210,7 +227,7 @@ func main() {
 			fatal(err.Error())
 		}
 	case "-v", "--version", "version":
-		fmt.Printf("dens v%s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
+		fmt.Printf("dens v%s (%s/%s)\n", appVersion(), runtime.GOOS, runtime.GOARCH)
 	default:
 		usage()
 		os.Exit(1)
