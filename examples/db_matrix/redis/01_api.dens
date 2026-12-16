@@ -2,7 +2,7 @@ M main
 I context
 I strconv
 I time
-I github.com/redis/go-redis/v9
+USE "github.com/redis/go-redis/v9"
 
 // Redis as a NoSQL store: Dens has no STORE for it, so the Go client is used directly (any Go module works via I).
 VAR rdb:*redis.Client

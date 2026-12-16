@@ -38,5 +38,5 @@ Reading native columns through `QUERY` (every column filled a Dens `s`, `i`, `i6
 
 * Raw SQL you write yourself (`db.Exec`, `tx.Exec`) keeps the placeholder style of the driver: `$1` on Postgres, `?` on MySQL/SQLite. Only `STORE`/`QUERY` and the `List/Count/Page` WHERE clause are translated for you.
 * MySQL 5.7 is not supported (`DEFAULT ('')` needs 8.0.13+). MariaDB was not run: only the MySQL-compatible syntax was checked against MySQL 9.7.
-* No `STORE` for NoSQL: Redis works through the Go client (`I github.com/redis/go-redis/v9`) with plain Go statements in `F` bodies. A declarative `STORE` for Redis hashes or MongoDB documents is a language feature that does not exist yet.
+* No `STORE` for NoSQL: Redis works through the Go client (`USE "github.com/redis/go-redis/v9"`) with plain Go statements in `F` bodies. A declarative `STORE` for Redis hashes or MongoDB documents is a language feature that does not exist yet.
 * Connection pooling is the driver's default: the generated code never calls `SetMaxOpenConns` (set it in your `openDB`).

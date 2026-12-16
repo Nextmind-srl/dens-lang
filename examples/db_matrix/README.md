@@ -13,13 +13,14 @@ It is also a test matrix: the tests are the proof, there is no server code to re
 ## 1. Add a Go library in three lines
 
 ```text
-I database/sql                              // standard library: plain import
-USE _ "github.com/lib/pq"                   // blank import: a database/sql driver registers itself
-I github.com/redis/go-redis/v9              // a library you call by name (redis.NewClient, redis.Nil, ...)
+I database/sql                              // Go standard library: plain import
+USE _ "github.com/lib/pq"                   // external module, blank import: a database/sql driver registers itself
+USE "github.com/redis/go-redis/v9"          // external module you call by name (redis.NewClient, redis.Nil, ...)
 ```
 
-* `USE _ "<module>"` is for **drivers** (code that registers itself, you never name it).
-* `I <module>` is for **libraries you call**. It is the same line you would put in a Go `import` block.
+* `I <package>` is for the **Go standard library** (`I database/sql`, `I net/http/httptest`).
+* `USE "<module>"` is for any **external Go module**; `USE _ "<module>"` is the blank-import form for **drivers**
+  (code that registers itself, you never name it). `USE "<module>" as alias` renames it.
 * There is no manifest to write. `dens build` / `dens test` run `go mod tidy`, which downloads the module and
   its dependencies (the machine needs the Go module proxy or a `GOPROXY` mirror).
 * Then use it with plain Go statements inside any `F` body. Nothing else in Dens changes.
@@ -29,7 +30,7 @@ I github.com/redis/go-redis/v9              // a library you call by name (redis
 | SQLite | `USE _ "modernc.org/sqlite"` (pure Go, no CGo) | `"sqlite"` | `todos.db?_pragma=busy_timeout(5000)` |
 | PostgreSQL | `USE _ "github.com/lib/pq"` (or `github.com/jackc/pgx/v5/stdlib`, driver name `"pgx"`) | `"postgres"` | `host=localhost port=5432 user=postgres password=... dbname=app sslmode=disable` |
 | MySQL / MariaDB | `USE _ "github.com/go-sql-driver/mysql"` | `"mysql"` | `user:password@tcp(localhost:3306)/app` |
-| Redis | `I github.com/redis/go-redis/v9` | (not SQL) | `redis.NewClient(&redis.Options{Addr: "localhost:6379"})` |
+| Redis | `USE "github.com/redis/go-redis/v9"` | (not SQL) | `redis.NewClient(&redis.Options{Addr: "localhost:6379"})` |
 
 ## 2. SQL databases: `STORE`, `QUERY`, `TX`
 
@@ -89,7 +90,7 @@ R J.obj("name", ctx.Params["name"], "value", n)
 ```
 
 `FAIL err == redis.Nil 404 "..."` turns a missing key into a clean 404; `J.obj`, `J.str`, `J.strs`... work as in any route.
-The same recipe fits MongoDB, DynamoDB or an S3 SDK: `I <module>`, call it from an `F`.
+The same recipe fits MongoDB, DynamoDB or an S3 SDK: `USE "<module>"`, call it from an `F`.
 
 ## 4. Run them
 
