@@ -85,8 +85,9 @@ Generates `RegisterRoutes(mux *http.ServeMux)`. A server: `M main` + `F main(){ 
 - Errors: `FAIL cond 404 "article: not found"` (also 401/403/409/422; computed text: `FAIL cond 422 => k + ": can't be blank"`).
   Default body `{"error": msg}`; change it with `HTTPErrorBody = fn` (`fn(status:i,msg:s)->any`) inside `F init(){ }`. For access to the request, use `HTTPErrorBodyCtx = fn` (`fn(ctx:ReqCtx,status:i,msg:s)->any`) instead: it runs before the headers are written, so it can set `ctx.Out[...]` (e.g. a request id also echoed in the body). Routes with a `ReqCtx` use it when set.
 - JSON input/output with `J`: `in := J.sub(ctx.Body, "user")`, `J.str(in, "name")`, `J.str(in, "bio", u.Bio)` (default when the key is ABSENT),
-  `J.strs(in, "tags")` (never nil), `J.int`, `J.float`, `J.bool` (same optional default: `J.int(in, "order", t.Order)` keeps `t.Order` when the key is absent), `J.present(in, "k")` (key exists, even null), `J.has` (non-null), `J.path(raw, "a.0.b")`,
+  `J.strs(in, "tags")` (never nil), `J.int`, `J.float`, `J.bool` (same optional default: `J.int(in, "order", t.Order)` keeps `t.Order` when the key is absent), `J.present(in, "k")` (key exists, even null), `J.has` (non-null), `J.kind(in, "k")` ("absent"|"null"|"string"|"number"|"bool"|"object"|"array"), `J.path(raw, "a.0.b")`,
   `J.obj("k", v, ...)` builds a map, `J.encode(v)`.
+  `J.str/J.int/J.float` are LENIENT: `J.str` turns the number 5 into "5" and `J.int` parses "7" to 7, so `{"title": 5}` passes as a title. To reject a wrong type, check it first: `FAIL J.kind(in, "title") != "string" 422 "title: must be a string"` (use `J.kind(in, "n") != "number"` for numbers).
 
 ```text
 M notesapi
@@ -151,7 +152,8 @@ STORE Order in db [as "orders"] [dialect=sqlite|postgres|mysql]
 Any Go `database/sql` driver works via `USE _ "<driver>"` (`dens build` runs `go mod tidy` automatically for external modules).
 `STORE T` (T must have `id:i`) generates: `InitOrderTable() error` (create + add missing columns), `SaveOrder(v) (Order, error)` (insert when Id==0 and sets Id, else update),
 `GetOrder(id) (Order, error)`, `ListOrder(where, args...) ([]Order, error)`, `PageOrder(where, limit, offset, args...) ([]Order, total, error)`,
-`CountOrder(where, args...) (int, error)`, `DeleteOrder(id) error`, plus `SaveOrderTx`/`DeleteOrderTx(tx, ...)`. `where` may end with `ORDER BY ...`.
+`CountOrder(where, args...) (int, error)`, `DeleteOrder(id) error`, plus the transaction variants `SaveOrderTx`, `GetOrderTx`, `ListOrderTx`, `CountOrderTx`, `DeleteOrderTx` (first argument `tx`). `where` may end with `ORDER BY ...`.
+**Column names are the field names exactly as declared in `T`** (`customerId:i` in `T` is the column `customerId`, never `customer_id`; the table name defaults to the lower-case type name, or `as "orders"`). Use these names in every free `where` and `QUERY` (`ListOrder("customerId = ?", id)`).
 Slice and map fields are stored as JSON text; bool as 0/1.
 
 Joins and aggregates in one query (avoid one query per row):
@@ -162,6 +164,7 @@ QUERY name(p1:t1,p2:t2)->[]Row in db [dialect=sqlite|postgres|mysql] "SELECT ...
 Optional filters like `(:x = '' OR col = :x)` disable indexes: for a lookup by key write a dedicated QUERY with `WHERE col = :key`.
 
 Transactions: `TX in db { ... }` gives `tx *sql.Tx`; any `!`/`FAIL` inside rolls back, otherwise it commits.
+**Inside `TX in db { }` use only `tx` and the `*Tx` functions** (`GetOrderTx(tx, id)`, `ListOrderTx(tx, where, args...)`, `CountOrderTx(tx, where, args...)`, `SaveOrderTx(tx, v)`, `DeleteOrderTx(tx, id)`, `tx.Exec`, `tx.Query`). A read through the global `db` (`GetOrder(id)`) waits for a connection that the transaction already holds: with `SetMaxOpenConns(1)` (recommended for SQLite) it blocks forever and the service stops answering.
 ```text
 F transfer(from:i,to:i,cents:i64)->?{
 TX in db {
@@ -187,6 +190,24 @@ FSM Ticket(Open->Assigned|Closed,Assigned->Resolved|Open,Resolved->Closed) err="
 Generates a string type: each state is a Go constant whose value is its own name (`Open == "Open"`); `t.Valid() bool`;
 `from.CanTransition(to) error` with text `"CONFLICT: invalid Ticket transition: <from> -> <to>"`. A state without `->` is terminal. State names are unique per module.
 A `T` field of FSM type is checked by `Validate()` (`invalid <f> value: "<v>"`).
+
+State names are plain identifiers: lower-case and underscores are fine (`created->paid|cancelled,in_progress->closed`), and the constant's value is its own name, so a column or JSON value `"in_progress"` is the state `in_progress`.
+
+Typical HTTP use: a transition endpoint that returns 422 for an unknown state and 409 for a move the table does not allow:
+```text
+FSM OrderState(created->cancelled,paid->shipped|cancelled,shipped->delivered) err="CONFLICT"
+HTTP POST /orders/:id/transition transition
+F transition(ctx:ReqCtx)->?any{
+id, _ := strconv.Atoi(ctx.Params["id"])
+o, e := GetOrder(id)
+FAIL e != nil 404 "order: not found"
+to := OrderState(J.str(ctx.Body, "to"))
+FAIL !to.Valid() 422 "to: invalid status"
+FAIL OrderState(o.Status).CanTransition(to) != nil 409 "transition not allowed"
+o.Status = string(to)
+R SaveOrder(o)!
+}
+```
 
 Constraint messages (`<f>` = field name as written; with `err="CODE"` they start with `"CODE: "`):
 `[>N]` → `<f> must be > N`; `[A..B]` → `<f> out of range [A..B]: <v>`; `[len>N]` → `<f> length must be > N`; `[nonempty]` → `<f> cannot be empty`;

@@ -4,7 +4,7 @@
 
 Dens transpiles to idiomatic, `gofmt`-formatted **Go** with no runtime library to install (the few helpers a program needs are emitted as plain Go in its own package), so every program is normal Go you can read, audit and build without Dens.
 
-> **Status:** **v0.9 RC (Public Preview)** — syntax frozen ([docs/DENS_SPEC_V1.md](docs/DENS_SPEC_V1.md)), 36 codegen tests and 15 Dens RealWorld implementations (2 hand-checked + 13 written by blind agents) passing 157/157. The transpiler is still regex/heuristic-based; replacing it with a recursive-descent parser + local type inference is the milestone for v1.0. We report unfavourable numbers alongside favourable ones.
+> **Status:** **v0.9 RC (Public Preview)** — syntax frozen ([docs/DENS_SPEC_V1.md](docs/DENS_SPEC_V1.md)), 38 codegen tests and 15 Dens RealWorld implementations (2 hand-checked + 13 written by blind agents) passing 157/157. The transpiler is still regex/heuristic-based; replacing it with a recursive-descent parser + local type inference is the milestone for v1.0. We report unfavourable numbers alongside favourable ones.
 
 ---
 

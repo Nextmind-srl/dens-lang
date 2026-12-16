@@ -13,8 +13,9 @@ Generates `RegisterRoutes(mux *http.ServeMux)`. A server: `M main` + `F main(){ 
 - Errors: `FAIL cond 404 "article: not found"` (also 401/403/409/422; computed text: `FAIL cond 422 => k + ": can't be blank"`).
   Default body `{"error": msg}`; change it with `HTTPErrorBody = fn` (`fn(status:i,msg:s)->any`) inside `F init(){ }`. For access to the request, use `HTTPErrorBodyCtx = fn` (`fn(ctx:ReqCtx,status:i,msg:s)->any`) instead: it runs before the headers are written, so it can set `ctx.Out[...]` (e.g. a request id also echoed in the body). Routes with a `ReqCtx` use it when set.
 - JSON input/output with `J`: `in := J.sub(ctx.Body, "user")`, `J.str(in, "name")`, `J.str(in, "bio", u.Bio)` (default when the key is ABSENT),
-  `J.strs(in, "tags")` (never nil), `J.int`, `J.float`, `J.bool` (same optional default: `J.int(in, "order", t.Order)` keeps `t.Order` when the key is absent), `J.present(in, "k")` (key exists, even null), `J.has` (non-null), `J.path(raw, "a.0.b")`,
+  `J.strs(in, "tags")` (never nil), `J.int`, `J.float`, `J.bool` (same optional default: `J.int(in, "order", t.Order)` keeps `t.Order` when the key is absent), `J.present(in, "k")` (key exists, even null), `J.has` (non-null), `J.kind(in, "k")` ("absent"|"null"|"string"|"number"|"bool"|"object"|"array"), `J.path(raw, "a.0.b")`,
   `J.obj("k", v, ...)` builds a map, `J.encode(v)`.
+  `J.str/J.int/J.float` are LENIENT: `J.str` turns the number 5 into "5" and `J.int` parses "7" to 7, so `{"title": 5}` passes as a title. To reject a wrong type, check it first: `FAIL J.kind(in, "title") != "string" 422 "title: must be a string"` (use `J.kind(in, "n") != "number"` for numbers).
 
 ```text
 M notesapi

@@ -1235,6 +1235,57 @@ rec.Code == 400
 	transpileAndGoTest(t, src, "formxml")
 }
 
+// v0.9.9: J.kind reports the JSON type at a path, so a handler can reject {"title": 5} (J.str is lenient: 5 -> "5").
+func TestV099JKind(t *testing.T) {
+	src := `M jkind
+F kind(in:s,path:s)->s{
+R J.kind(in, path)
+}
+TEST k{
+in := "{\"s\":\"a\",\"n\":5,\"b\":true,\"z\":null,\"o\":{\"x\":1},\"a\":[1]}"
+kind(in, "s") == "string"
+kind(in, "n") == "number"
+kind(in, "b") == "bool"
+kind(in, "z") == "null"
+kind(in, "o") == "object"
+kind(in, "a") == "array"
+kind(in, "nope") == "absent"
+kind(in, "o.x") == "number"
+J.str(in, "n") == "5"
+}
+`
+	transpileAndGoTest(t, src, "jkind")
+}
+
+// v0.9.9: Get/List/Count have *Tx variants, so reads inside `TX in db { }` use the transaction's own connection
+// (a read through the global db would deadlock when the pool is limited to one connection, as recommended for SQLite).
+func TestV099StoreTxReaders(t *testing.T) {
+	src := `M txr
+I database/sql
+VAR db:*sql.DB
+T Row(id:i,n:i)
+STORE Row in db as "rows"
+`
+	ast, err := parser.Parse(src, "txr.dens")
+	if err != nil {
+		t.Fatalf("parse failed: %v", err)
+	}
+	out, err := codegen.Generate(ast)
+	if err != nil {
+		t.Fatalf("codegen failed: %v", err)
+	}
+	for _, want := range []string{
+		"type _densQuerier interface", "func GetRow(id int) (Row, error)", "func GetRowTx(tx *sql.Tx, id int) (Row, error)",
+		"func ListRow(whereSQL string, args ...any) ([]Row, error)", "func ListRowTx(tx *sql.Tx, whereSQL string, args ...any) ([]Row, error)",
+		"func CountRow(whereSQL string, args ...any) (int, error)", "func CountRowTx(tx *sql.Tx, whereSQL string, args ...any) (int, error)",
+		"return getRowQ(tx, id)", "x.QueryRow(", "x.Query(q, args...)",
+	} {
+		if !strings.Contains(out.GoSource, want) {
+			t.Fatalf("STORE Tx readers: missing %q in generated Go:\n%s", want, out.GoSource)
+		}
+	}
+}
+
 // v0.9.9: STORE dialect=mysql (also "mariadb"): AUTO_INCREMENT key, BIGINT/DOUBLE/LONGTEXT columns, backtick-quoted
 // reserved names, LastInsertId instead of RETURNING. Verified against MySQL 9.7 (all column kinds, NULL, TX).
 func TestV099StoreMySQLDialect(t *testing.T) {

@@ -14,17 +14,22 @@ import (
 //   - Init<Type>Table() error                       (CREATE TABLE + idempotent ALTER TABLE ADD COLUMN)
 //   - Save<Type>(v <Type>) (<Type>, error)          (UPSERT: INSERT if Id==0, UPDATE if Id>0)
 //   - Save<Type>Tx(tx *sql.Tx, v <Type>) (<Type>, error)
-//   - Get<Type>(id int) (<Type>, error)
-//   - List<Type>(whereSQL string, args ...any) ([]<Type>, error)
+//   - Get<Type>(id int) (<Type>, error)                 and Get<Type>Tx(tx *sql.Tx, id int)
+//   - List<Type>(whereSQL string, args ...any) ([]<Type>, error)   and List<Type>Tx(tx *sql.Tx, whereSQL string, args ...any)
 //   - Page<Type>(whereSQL string, limit, offset int, args ...any) ([]<Type>, int, error)
 //   - Delete<Type>(id int) error
 //   - Delete<Type>Tx(tx *sql.Tx, id int) error
-//   - Count<Type>(whereSQL string, args ...any) (int, error)
+//   - Count<Type>(whereSQL string, args ...any) (int, error)       and Count<Type>Tx(tx *sql.Tx, whereSQL string, args ...any)
+//
+// Inside `TX in db { }` use the *Tx variants: a read through the global db would wait for a connection that the
+// transaction already holds (a deadlock when the pool is limited to one connection, as for SQLite).
 func emitStores(out *bytes.Buffer, f *parser.File, typeSet map[string]*parser.TypeDecl, fsmSet map[string]bool, imports map[string]string) error {
 	pgHelperDone := false
 	if len(f.Stores) == 0 {
 		return nil
 	}
+	// *sql.DB and *sql.Tx both satisfy it: the Get/List/Count implementations run on either
+	out.WriteString("type _densQuerier interface {\n\tQueryRow(query string, args ...any) *sql.Row\n\tQuery(query string, args ...any) (*sql.Rows, error)\n}\n\n")
 	addImportIfMissing(imports, "database/sql")
 	addImportIfMissing(imports, "fmt")
 	addImportIfMissing(imports, "strings")
@@ -241,14 +246,18 @@ func emitStores(out *bytes.Buffer, f *parser.File, typeSet map[string]*parser.Ty
 
 		// 3. Get<Type>(id int) (<Type>, error)
 		if hasID {
-			fmt.Fprintf(out, "func Get%s(id int) (%s, error) {\n\tvar v %s\n", tName, tName, tName)
-			fmt.Fprintf(out, "\trow := %s.QueryRow(%q, id)\n", db, fmt.Sprintf("SELECT %s FROM %s WHERE id=%s", strings.Join(allCols, ", "), tbl, ph(1)))
+			fmt.Fprintf(out, "func Get%s(id int) (%s, error) {\n\treturn get%sQ(%s, id)\n}\n\n", tName, tName, tName, db)
+			fmt.Fprintf(out, "func Get%sTx(tx *sql.Tx, id int) (%s, error) {\n\treturn get%sQ(tx, id)\n}\n\n", tName, tName, tName)
+			fmt.Fprintf(out, "func get%sQ(x _densQuerier, id int) (%s, error) {\n\tvar v %s\n", tName, tName, tName)
+			fmt.Fprintf(out, "\trow := x.QueryRow(%q, id)\n", fmt.Sprintf("SELECT %s FROM %s WHERE id=%s", strings.Join(allCols, ", "), tbl, ph(1)))
 			emitScan("row", "\t")
 			fmt.Fprintf(out, "\treturn v, nil\n}\n\n")
 		}
 
 		// 4. List<Type>(whereSQL string, args ...any) ([]<Type>, error)
-		fmt.Fprintf(out, "func List%s(whereSQL string, args ...any) ([]%s, error) {\n", tName, tName)
+		fmt.Fprintf(out, "func List%s(whereSQL string, args ...any) ([]%s, error) {\n\treturn list%sQ(%s, whereSQL, args...)\n}\n\n", tName, tName, tName, db)
+		fmt.Fprintf(out, "func List%sTx(tx *sql.Tx, whereSQL string, args ...any) ([]%s, error) {\n\treturn list%sQ(tx, whereSQL, args...)\n}\n\n", tName, tName, tName)
+		fmt.Fprintf(out, "func list%sQ(x _densQuerier, whereSQL string, args ...any) ([]%s, error) {\n", tName, tName)
 		fmt.Fprintf(out, "\tq := %q\n", fmt.Sprintf("SELECT %s FROM %s", strings.Join(allCols, ", "), tbl))
 		fmt.Fprintf(out, "\tw := strings.TrimSpace(whereSQL)\n")
 		out.WriteString(pgw("w"))
@@ -257,7 +266,7 @@ func emitStores(out *bytes.Buffer, f *parser.File, typeSet map[string]*parser.Ty
 			fmt.Fprintf(out, "\t\tq += \" ORDER BY id DESC\"\n")
 		}
 		fmt.Fprintf(out, "\t} else if strings.HasPrefix(strings.ToUpper(w), \"ORDER BY\") {\n\t\tq += \" \" + w\n\t} else {\n\t\tq += \" WHERE \" + w\n\t}\n")
-		fmt.Fprintf(out, "\trows, err := %s.Query(q, args...)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\tdefer rows.Close()\n", db)
+		fmt.Fprintf(out, "\trows, err := x.Query(q, args...)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\tdefer rows.Close()\n")
 		fmt.Fprintf(out, "\tout := make([]%s, 0)\n\tfor rows.Next() {\n\t\tvar v %s\n", tName, tName)
 		emitScan("rows", "\t\t")
 		fmt.Fprintf(out, "\t\tout = append(out, v)\n\t}\n\treturn out, nil\n}\n\n")
@@ -285,14 +294,16 @@ func emitStores(out *bytes.Buffer, f *parser.File, typeSet map[string]*parser.Ty
 		}
 
 		// 6. Count<Type>(whereSQL string, args ...any) (int, error)
-		fmt.Fprintf(out, "func Count%s(whereSQL string, args ...any) (int, error) {\n", tName)
+		fmt.Fprintf(out, "func Count%s(whereSQL string, args ...any) (int, error) {\n\treturn count%sQ(%s, whereSQL, args...)\n}\n\n", tName, tName, db)
+		fmt.Fprintf(out, "func Count%sTx(tx *sql.Tx, whereSQL string, args ...any) (int, error) {\n\treturn count%sQ(tx, whereSQL, args...)\n}\n\n", tName, tName)
+		fmt.Fprintf(out, "func count%sQ(x _densQuerier, whereSQL string, args ...any) (int, error) {\n", tName)
 		fmt.Fprintf(out, "\tq := %q\n", fmt.Sprintf("SELECT COUNT(*) FROM %s", tbl))
 		fmt.Fprintf(out, "\tif w := strings.TrimSpace(whereSQL); w != \"\" {\n")
 		if isPG {
 			fmt.Fprintf(out, "\t\tw = _pgPlaceholders(w)\n")
 		}
 		fmt.Fprintf(out, "\t\tq += \" WHERE \" + w\n\t}\n")
-		fmt.Fprintf(out, "\tvar c int\n\terr := %s.QueryRow(q, args...).Scan(&c)\n\treturn c, err\n}\n\n", db)
+		fmt.Fprintf(out, "\tvar c int\n\terr := x.QueryRow(q, args...).Scan(&c)\n\treturn c, err\n}\n\n")
 	}
 	return nil
 }

@@ -7,6 +7,24 @@ Generates a string type: each state is a Go constant whose value is its own name
 `from.CanTransition(to) error` with text `"CONFLICT: invalid Ticket transition: <from> -> <to>"`. A state without `->` is terminal. State names are unique per module.
 A `T` field of FSM type is checked by `Validate()` (`invalid <f> value: "<v>"`).
 
+State names are plain identifiers: lower-case and underscores are fine (`created->paid|cancelled,in_progress->closed`), and the constant's value is its own name, so a column or JSON value `"in_progress"` is the state `in_progress`.
+
+Typical HTTP use: a transition endpoint that returns 422 for an unknown state and 409 for a move the table does not allow:
+```text
+FSM OrderState(created->cancelled,paid->shipped|cancelled,shipped->delivered) err="CONFLICT"
+HTTP POST /orders/:id/transition transition
+F transition(ctx:ReqCtx)->?any{
+id, _ := strconv.Atoi(ctx.Params["id"])
+o, e := GetOrder(id)
+FAIL e != nil 404 "order: not found"
+to := OrderState(J.str(ctx.Body, "to"))
+FAIL !to.Valid() 422 "to: invalid status"
+FAIL OrderState(o.Status).CanTransition(to) != nil 409 "transition not allowed"
+o.Status = string(to)
+R SaveOrder(o)!
+}
+```
+
 Constraint messages (`<f>` = field name as written; with `err="CODE"` they start with `"CODE: "`):
 `[>N]` → `<f> must be > N`; `[A..B]` → `<f> out of range [A..B]: <v>`; `[len>N]` → `<f> length must be > N`; `[nonempty]` → `<f> cannot be empty`;
 `[email]` → `invalid email for <f>: "<v>"`; `[A|B|C]` → `invalid <f>: "<v>"`. Validate() returns the first failure, in field order.

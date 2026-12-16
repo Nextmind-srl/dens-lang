@@ -9,7 +9,8 @@ STORE Order in db [as "orders"] [dialect=sqlite|postgres|mysql]
 Any Go `database/sql` driver works via `USE _ "<driver>"` (`dens build` runs `go mod tidy` automatically for external modules).
 `STORE T` (T must have `id:i`) generates: `InitOrderTable() error` (create + add missing columns), `SaveOrder(v) (Order, error)` (insert when Id==0 and sets Id, else update),
 `GetOrder(id) (Order, error)`, `ListOrder(where, args...) ([]Order, error)`, `PageOrder(where, limit, offset, args...) ([]Order, total, error)`,
-`CountOrder(where, args...) (int, error)`, `DeleteOrder(id) error`, plus `SaveOrderTx`/`DeleteOrderTx(tx, ...)`. `where` may end with `ORDER BY ...`.
+`CountOrder(where, args...) (int, error)`, `DeleteOrder(id) error`, plus the transaction variants `SaveOrderTx`, `GetOrderTx`, `ListOrderTx`, `CountOrderTx`, `DeleteOrderTx` (first argument `tx`). `where` may end with `ORDER BY ...`.
+**Column names are the field names exactly as declared in `T`** (`customerId:i` in `T` is the column `customerId`, never `customer_id`; the table name defaults to the lower-case type name, or `as "orders"`). Use these names in every free `where` and `QUERY` (`ListOrder("customerId = ?", id)`).
 Slice and map fields are stored as JSON text; bool as 0/1.
 
 Joins and aggregates in one query (avoid one query per row):
@@ -20,6 +21,7 @@ QUERY name(p1:t1,p2:t2)->[]Row in db [dialect=sqlite|postgres|mysql] "SELECT ...
 Optional filters like `(:x = '' OR col = :x)` disable indexes: for a lookup by key write a dedicated QUERY with `WHERE col = :key`.
 
 Transactions: `TX in db { ... }` gives `tx *sql.Tx`; any `!`/`FAIL` inside rolls back, otherwise it commits.
+**Inside `TX in db { }` use only `tx` and the `*Tx` functions** (`GetOrderTx(tx, id)`, `ListOrderTx(tx, where, args...)`, `CountOrderTx(tx, where, args...)`, `SaveOrderTx(tx, v)`, `DeleteOrderTx(tx, id)`, `tx.Exec`, `tx.Query`). A read through the global `db` (`GetOrder(id)`) waits for a connection that the transaction already holds: with `SetMaxOpenConns(1)` (recommended for SQLite) it blocks forever and the service stops answering.
 ```text
 F transfer(from:i,to:i,cents:i64)->?{
 TX in db {

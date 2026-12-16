@@ -363,6 +363,30 @@ func (j _densJSON) present(raw, dotPath string) bool {
 	return ok
 }
 
+// kind reports the JSON type at dotPath: "absent", "null", "string", "number", "bool", "object" or "array".
+// J.str/J.int/J.float are lenient (J.str turns the number 5 into "5"); use kind to reject a wrong type:
+// FAIL J.kind(in, "title") != "string" 422 "title: must be a string".
+func (j _densJSON) kind(raw, dotPath string) string {
+	if !j.present(raw, dotPath) {
+		return "absent"
+	}
+	switch j.path(raw, dotPath).(type) {
+	case nil:
+		return "null"
+	case string:
+		return "string"
+	case float64, int:
+		return "number"
+	case bool:
+		return "bool"
+	case map[string]any:
+		return "object"
+	case []any:
+		return "array"
+	}
+	return "null"
+}
+
 // strs returns the string items of the JSON array at dotPath (empty, never nil, if absent or not an array).
 func (j _densJSON) strs(raw, dotPath string, def ...[]string) []string {
 	if len(def) > 0 && !j.present(raw, dotPath) {
