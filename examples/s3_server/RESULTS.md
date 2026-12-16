@@ -10,15 +10,15 @@ Raw outputs of the runs are in `bench/results/`.
 | Part A: 157 tests by name prefix | 157 / 157 | 157 / 157 |
 | Part B: 80 tests from `bench/core_extra.txt` | 80 / 80 | 80 / 80 |
 | Part C: 2 tests with `AWS_REQUEST_CHECKSUM_CALCULATION=when_required` | 2 / 2 | 2 / 2 |
-| Part D: 34 browser `POST` object tests (`test_post_object*`, excluding 2 tagging/checksum) | 34 / 34 | 34 / 34 |
-| **Total** | **273 / 273** | **273 / 273** |
+| Part D: 33 browser `POST` object tests (`test_post_object*`, excluding 3 tagging/checksum) | 33 / 33 | 33 / 33 |
+| **Total** | **272 / 272** | **272 / 272** |
 | Server panics | 0 | 0 |
 
-The first phase (sections 1-8 below) ran 157 tests and described the 681 deselected ones as "enterprise features". That was wrong: 82 of them were plain core tests that no selector matched, plus 34 browser `POST` object tests (`07_post_object.dens`). Of the **565** tests still not run, none is claimed to be covered.
+The first phase (sections 1-8 below) ran 157 tests and described the 681 deselected ones as "enterprise features". That was wrong: 82 of them were plain core tests that no selector matched, plus 33 browser `POST` object tests (`07_post_object.dens`). Of the **566** tests still not run, none is claimed to be covered.
 
 XML & form refactoring notes (2026-12-16):
 - Replaced `xml.Unmarshal` structs with `X.valid`/`X.str`/`X.strs`/`X.count` in `createBucket`, `putBucketVersioning`, and `completeMultipart` (shorter and cleaner). Kept `xml.Unmarshal` in `DeleteObjects`, because optional per-`<Object>` sub-elements (`<ETag>`, `<LastModifiedTime>`, `<Size>`) cannot be aligned via flat `X.strs` slices when present on only some items.
-- Browser `POST` Object (`07_post_object.dens`): adds **+34 passing tests** (34 of 36 `test_post_object*`; the remaining 2 require `GetObjectTagging` and S3 upload checksums). Unfavourable note on `ctx.Form`: Python `requests.post(url, files=...)` sends every form field with a `filename` attribute, which `_parseForm` skips (it skips parts with `FileName() != ""`), so `postObjectForm` still uses `multipart.NewReader` to read both `files=` fields and the uploaded file payload.
+- Browser `POST` Object (`07_post_object.dens`): adds **+33 passing tests** (33 of 36 `test_post_object*`; the remaining 3 require `GetObjectTagging` or S3 upload checksums). Unfavourable note on `ctx.Form`: Python `requests.post(url, files=...)` sends every form field with a `filename` attribute, which `_parseForm` skips (it skips parts with `FileName() != ""`), so `postObjectForm` still uses `multipart.NewReader` to read both `files=` fields and the uploaded file payload.
 
 What the 82 needed (all now in the Dens source):
 - **Anonymous and cross-user access**: canned ACLs on buckets and objects (`x-amz-acl`, `PUT ?acl`), `authOpt` for requests without credentials, 403 vs 404 rules (`canRead`, `canWrite`).

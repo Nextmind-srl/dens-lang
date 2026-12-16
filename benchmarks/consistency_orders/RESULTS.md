@@ -118,11 +118,12 @@ Because all 10 samples passed 125/125, behavioral consistency was identical (100
 
 ## 6. Addendum — Re-emission under `v0.9.0-rc.8` (Same 5 `.dens` Sources)
 
-Re-emitting the exact same 5 `.dens` samples (`dens_1..5`, unchanged) with `v0.9.0-rc.8` (shared `_densHandler`, on-demand `_parseForm`, `STORE` tree-shaking for `M main`):
+Re-emitting the exact same 5 `.dens` samples (`dens_1..5`, unchanged; written by cold agents given `DENS_AI_MANUAL.md`, averaging `3.60` build cycles vs Go's `1.20`) with `v0.9.0-rc.8` (shared `_densHandler`, on-demand `_parseForm`, `STORE` tree-shaking for `M main`):
 
+- **Scope:** this comparison is **against Go only** (no Python samples were run in this benchmark).
 - **Final Go non-blank lines:** `3,033.8` → **`2,206.2`** (**−27.3%**; range `2,110..2,260`, mean `19,079` `cl100k_base` tokens), of which **1,850.4** are actual Go code lines and **355.8** are `//line` source-map comments.
 - **Pairwise similarity (`autojunk=False`, 10 pairs):**
   - RAW: **`0.7621`** (`0.5970..0.9027`) vs Go `0.4649` (`0.0601..0.6807`)
   - NORM: **`0.7622`** (`0.5970..0.9027`) vs Go `0.5325` (`0.1117..0.7038`)
-  - Stripped of runtime helpers (RAW, `autojunk=False`): **`0.7066`** (`0.5040..0.8799`)
+  - Stripped of runtime helpers (RAW, `autojunk=False`): **`0.7066`** (`0.5040..0.8799`). *Method:* emitted Go truncated at the first runtime-helper marker (`type _densJSON struct`, `type ReqCtx struct`, or `func _httpErrStatus(`), `//` comments and `//line` directives removed, tokenized with the same regex as Section (d), then `difflib.SequenceMatcher(..., autojunk=False)`.
 - **Why similarity moved slightly from `0.8175` to `0.7621`:** removing ~828 lines of repeated per-route/unused-CRUD boilerplate increases the relative weight of each agent's own handler code. Even after stripping both boilerplate and runtime helpers, Dens remains **+0.24 to +0.30** above Go.

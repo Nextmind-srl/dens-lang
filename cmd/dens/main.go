@@ -22,7 +22,7 @@ import (
 	"github.com/Nextmind-srl/dens-lang/internal/webserver"
 )
 
-// version is set at build time for the release binaries: go build -ldflags "-X main.version=0.9.0-rc.7".
+// version is set at build time for the release binaries: go build -ldflags "-X main.version=0.9.0-rc.8".
 var version string
 
 var reReleaseTag = regexp.MustCompile(`^v\d+\.\d+\.\d+(-(rc|beta|alpha)\.\d+)?$`)
@@ -33,11 +33,11 @@ func appVersion() string {
 	if version != "" {
 		return version
 	}
-	// only a real release tag counts: a pseudo-version ("v0.9.0-rc.7.0.2026...+dirty") from a local build does not
+	// only a real release tag counts: a pseudo-version ("v0.9.0-rc.8.0.2026...+dirty") from a local build does not
 	if bi, ok := debug.ReadBuildInfo(); ok && reReleaseTag.MatchString(bi.Main.Version) {
 		return strings.TrimPrefix(bi.Main.Version, "v")
 	}
-	return "0.9.0-rc.7+src"
+	return "0.9.0-rc.8+src"
 }
 
 func usage() {
