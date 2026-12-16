@@ -71,7 +71,7 @@ Still open (found while writing, not changed):
 
 ## 6. Size
 
-Code only, tests excluded: 365 non-blank lines, 3,236 tokens (`cl100k_base`); the generated Go is about 2,800 lines.
+Code only, tests excluded: 365 non-blank lines, 3,236 tokens (`cl100k_base`); the generated Go is about 2,900 lines.
 No Go or Python version was written, so this repository makes **no size comparison** for this example.
 
 ## 7. Limits of this experiment

@@ -39,15 +39,15 @@ _, hasUsage := ctx.QueryAll["usage"]
 ns := " xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\""
 if hasUsage { ns = "" }
 b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListAllMyBucketsResult" + ns + "><Owner><ID>")
-b.WriteString(xmlEsc(cred.UserId))
+b.WriteString(X.esc(cred.UserId))
 b.WriteString("</ID><DisplayName>")
-b.WriteString(xmlEsc(cred.DisplayName))
+b.WriteString(X.esc(cred.DisplayName))
 b.WriteString("</DisplayName></Owner><Buckets>")
 for _, bk := range owned {
 b.WriteString("<Bucket><Name>")
-b.WriteString(xmlEsc(bk.Name))
+b.WriteString(X.esc(bk.Name))
 b.WriteString("</Name><CreationDate>")
-b.WriteString(xmlEsc(bk.CreatedAt))
+b.WriteString(X.esc(bk.CreatedAt))
 b.WriteString("</CreationDate></Bucket>")
 }
 b.WriteString("</Buckets>")
@@ -55,8 +55,8 @@ if hasUsage {
 // RGW extension (ceph/s3-tests test_account_usage): account quota summary
 b.WriteString("<Summary><QuotaMaxBytes>-1</QuotaMaxBytes><QuotaMaxBuckets>1000</QuotaMaxBuckets><QuotaMaxObjCount>-1</QuotaMaxObjCount><QuotaMaxBytesPerBucket>-1</QuotaMaxBytesPerBucket><QuotaMaxObjCountPerBucket>-1</QuotaMaxObjCountPerBucket></Summary>")
 }
-if prefix != "" { b.WriteString("<Prefix>" + xmlEsc(prefix) + "</Prefix>") }
-if nextTok != "" { b.WriteString("<ContinuationToken>" + xmlEsc(nextTok) + "</ContinuationToken>") }
+if prefix != "" { b.WriteString("<Prefix>" + X.esc(prefix) + "</Prefix>") }
+if nextTok != "" { b.WriteString("<ContinuationToken>" + X.esc(nextTok) + "</ContinuationToken>") }
 b.WriteString("</ListAllMyBucketsResult>")
 R b.String()
 }
@@ -68,12 +68,10 @@ if _, hasAcl := ctx.QueryAll["acl"]; hasAcl { return putBucketAcl(ctx, cred, nam
 if _, hasVer := ctx.QueryAll["versioning"]; hasVer { return putBucketVersioning(ctx, cred, name) }
 FAIL !validBucketName(name) 400 "InvalidBucketName|The specified bucket is not valid."
 acl := cannedAcl(lowerHeaders(ctx)["x-amz-acl"])!
-type bucketConf struct {
-Loc string `xml:"LocationConstraint"`
-}
-var conf bucketConf
-if body := rawPayload(ctx); len(body) > 0 {
-FAIL xml.Unmarshal(body, &conf) != nil 400 "MalformedXML|The XML you provided was not well-formed"
+loc := ""
+if body := string(rawPayload(ctx)); len(body) > 0 {
+FAIL !X.valid(body) 400 "MalformedXML|The XML you provided was not well-formed"
+loc = X.str(body, "LocationConstraint")
 }
 existing, err := findBucket(name)
 if err == nil {
@@ -83,7 +81,7 @@ R ""
 }
 FAIL true 409 "BucketAlreadyExists|The requested bucket name is not available."
 }
-_ = SaveBucket(Bucket{Name: name, Owner: cred.UserId, CreatedAt: nowISO(), Acl: acl, Location: conf.Loc})!
+_ = SaveBucket(Bucket{Name: name, Owner: cred.UserId, CreatedAt: nowISO(), Acl: acl, Location: loc})!
 ctx.Out["Location"] = "/" + name
 R ""
 }
@@ -105,12 +103,10 @@ F putBucketVersioning(ctx:ReqCtx,cred:Cred,name:s)->?any{
 bk, err := findBucket(name)
 FAIL err != nil 404 "NoSuchBucket|The specified bucket does not exist"
 FAIL bk.Owner != cred.UserId 403 "AccessDenied|Access Denied"
-type verConf struct {
-Status string `xml:"Status"`
-}
-var vc verConf
-FAIL xml.Unmarshal(rawPayload(ctx), &vc) != nil || (vc.Status != "Enabled" && vc.Status != "Suspended") 400 "MalformedXML|The XML you provided was not well-formed"
-bk.Versioning = vc.Status
+raw := string(rawPayload(ctx))
+st := X.str(raw, "Status")
+FAIL !X.valid(raw) || (st != "Enabled" && st != "Suspended") 400 "MalformedXML|The XML you provided was not well-formed"
+bk.Versioning = st
 _ = SaveBucket(bk)!
 R ""
 }
@@ -158,7 +154,7 @@ bk, err := findBucket(name)
 FAIL err != nil 404 "NoSuchBucket|The specified bucket does not exist"
 FAIL !canRead(cred, bk.Owner, bk.Acl) 403 "AccessDenied|Access Denied"
 if _, hasLoc := ctx.QueryAll["location"]; hasLoc {
-R "<?xml version=\"1.0\" encoding=\"UTF-8\"?><LocationConstraint xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">" + xmlEsc(bk.Location) + "</LocationConstraint>"
+R "<?xml version=\"1.0\" encoding=\"UTF-8\"?><LocationConstraint xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">" + X.esc(bk.Location) + "</LocationConstraint>"
 }
 if _, hasVer := ctx.QueryAll["versioning"]; hasVer {
 st := ""
@@ -239,19 +235,19 @@ objs := listObjsInBucket(name)!
 contents, prefixes, truncated, lastKey := paginateObjects(objs, prefix, delim, marker, maxKeys)
 var b strings.Builder
 b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">")
-b.WriteString("<Name>" + xmlEsc(name) + "</Name>")
-b.WriteString("<Prefix>" + xmlEsc(prefix) + "</Prefix>")
-b.WriteString("<Marker>" + xmlEsc(encodeS3Key(marker, encType)) + "</Marker>")
-if delim != "" { b.WriteString("<Delimiter>" + xmlEsc(encodeS3Key(delim, encType)) + "</Delimiter>") }
+b.WriteString("<Name>" + X.esc(name) + "</Name>")
+b.WriteString("<Prefix>" + X.esc(prefix) + "</Prefix>")
+b.WriteString("<Marker>" + X.esc(encodeS3Key(marker, encType)) + "</Marker>")
+if delim != "" { b.WriteString("<Delimiter>" + X.esc(encodeS3Key(delim, encType)) + "</Delimiter>") }
 b.WriteString("<MaxKeys>" + strconv.Itoa(maxKeys) + "</MaxKeys>")
-if encType != "" { b.WriteString("<EncodingType>" + xmlEsc(encType) + "</EncodingType>") }
+if encType != "" { b.WriteString("<EncodingType>" + X.esc(encType) + "</EncodingType>") }
 b.WriteString("<IsTruncated>" + strconv.FormatBool(truncated) + "</IsTruncated>")
-if truncated && delim != "" { b.WriteString("<NextMarker>" + xmlEsc(encodeS3Key(lastKey, encType)) + "</NextMarker>") }
+if truncated && delim != "" { b.WriteString("<NextMarker>" + X.esc(encodeS3Key(lastKey, encType)) + "</NextMarker>") }
 for _, o := range contents {
-b.WriteString("<Contents><Key>" + xmlEsc(encodeS3Key(o.Key, encType)) + "</Key><LastModified>" + xmlEsc(o.LastModified) + "</LastModified><ETag>" + xmlEsc(o.Etag) + "</ETag><Size>" + strconv.FormatInt(o.Size, 10) + "</Size><StorageClass>STANDARD</StorageClass></Contents>")
+b.WriteString("<Contents><Key>" + X.esc(encodeS3Key(o.Key, encType)) + "</Key><LastModified>" + X.esc(o.LastModified) + "</LastModified><ETag>" + X.esc(o.Etag) + "</ETag><Size>" + strconv.FormatInt(o.Size, 10) + "</Size><StorageClass>STANDARD</StorageClass></Contents>")
 }
 for _, cp := range prefixes {
-b.WriteString("<CommonPrefixes><Prefix>" + xmlEsc(encodeS3Key(cp, encType)) + "</Prefix></CommonPrefixes>")
+b.WriteString("<CommonPrefixes><Prefix>" + X.esc(encodeS3Key(cp, encType)) + "</Prefix></CommonPrefixes>")
 }
 b.WriteString("</ListBucketResult>")
 R b.String()
@@ -276,24 +272,24 @@ objs := listObjsInBucket(name)!
 contents, prefixes, truncated, lastKey := paginateObjects(objs, prefix, delim, afterKey, maxKeys)
 var b strings.Builder
 b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">")
-b.WriteString("<Name>" + xmlEsc(name) + "</Name>")
-b.WriteString("<Prefix>" + xmlEsc(encodeS3Key(prefix, encType)) + "</Prefix>")
-if delim != "" { b.WriteString("<Delimiter>" + xmlEsc(encodeS3Key(delim, encType)) + "</Delimiter>") }
+b.WriteString("<Name>" + X.esc(name) + "</Name>")
+b.WriteString("<Prefix>" + X.esc(encodeS3Key(prefix, encType)) + "</Prefix>")
+if delim != "" { b.WriteString("<Delimiter>" + X.esc(encodeS3Key(delim, encType)) + "</Delimiter>") }
 b.WriteString("<KeyCount>" + strconv.Itoa(len(contents)+len(prefixes)) + "</KeyCount>")
 b.WriteString("<MaxKeys>" + strconv.Itoa(maxKeys) + "</MaxKeys>")
-if startAfter != "" { b.WriteString("<StartAfter>" + xmlEsc(encodeS3Key(startAfter, encType)) + "</StartAfter>") }
-if _, hasCt := ctx.QueryAll["continuation-token"]; hasCt { b.WriteString("<ContinuationToken>" + xmlEsc(contTok) + "</ContinuationToken>") }
-if encType != "" { b.WriteString("<EncodingType>" + xmlEsc(encType) + "</EncodingType>") }
+if startAfter != "" { b.WriteString("<StartAfter>" + X.esc(encodeS3Key(startAfter, encType)) + "</StartAfter>") }
+if _, hasCt := ctx.QueryAll["continuation-token"]; hasCt { b.WriteString("<ContinuationToken>" + X.esc(contTok) + "</ContinuationToken>") }
+if encType != "" { b.WriteString("<EncodingType>" + X.esc(encType) + "</EncodingType>") }
 b.WriteString("<IsTruncated>" + strconv.FormatBool(truncated) + "</IsTruncated>")
 if truncated {
 nextTok := base64.StdEncoding.EncodeToString([]byte(lastKey))
-b.WriteString("<NextContinuationToken>" + xmlEsc(nextTok) + "</NextContinuationToken>")
+b.WriteString("<NextContinuationToken>" + X.esc(nextTok) + "</NextContinuationToken>")
 }
 for _, o := range contents {
-b.WriteString("<Contents><Key>" + xmlEsc(encodeS3Key(o.Key, encType)) + "</Key><LastModified>" + xmlEsc(o.LastModified) + "</LastModified><ETag>" + xmlEsc(o.Etag) + "</ETag><Size>" + strconv.FormatInt(o.Size, 10) + "</Size><StorageClass>STANDARD</StorageClass></Contents>")
+b.WriteString("<Contents><Key>" + X.esc(encodeS3Key(o.Key, encType)) + "</Key><LastModified>" + X.esc(o.LastModified) + "</LastModified><ETag>" + X.esc(o.Etag) + "</ETag><Size>" + strconv.FormatInt(o.Size, 10) + "</Size><StorageClass>STANDARD</StorageClass></Contents>")
 }
 for _, cp := range prefixes {
-b.WriteString("<CommonPrefixes><Prefix>" + xmlEsc(encodeS3Key(cp, encType)) + "</Prefix></CommonPrefixes>")
+b.WriteString("<CommonPrefixes><Prefix>" + X.esc(encodeS3Key(cp, encType)) + "</Prefix></CommonPrefixes>")
 }
 b.WriteString("</ListBucketResult>")
 R b.String()
@@ -309,22 +305,22 @@ objs := listAllInBucket(name)!
 contents, prefixes, truncated, lastKey := paginateObjects(objs, prefix, delim, marker, maxKeys)
 var b strings.Builder
 b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListVersionsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">")
-b.WriteString("<Name>" + xmlEsc(name) + "</Name><Prefix>" + xmlEsc(prefix) + "</Prefix><KeyMarker>" + xmlEsc(marker) + "</KeyMarker><VersionIdMarker></VersionIdMarker><MaxKeys>" + strconv.Itoa(maxKeys) + "</MaxKeys>")
-if delim != "" { b.WriteString("<Delimiter>" + xmlEsc(delim) + "</Delimiter>") }
+b.WriteString("<Name>" + X.esc(name) + "</Name><Prefix>" + X.esc(prefix) + "</Prefix><KeyMarker>" + X.esc(marker) + "</KeyMarker><VersionIdMarker></VersionIdMarker><MaxKeys>" + strconv.Itoa(maxKeys) + "</MaxKeys>")
+if delim != "" { b.WriteString("<Delimiter>" + X.esc(delim) + "</Delimiter>") }
 b.WriteString("<IsTruncated>" + strconv.FormatBool(truncated) + "</IsTruncated>")
-if truncated { b.WriteString("<NextKeyMarker>" + xmlEsc(lastKey) + "</NextKeyMarker><NextVersionIdMarker>null</NextVersionIdMarker>") }
+if truncated { b.WriteString("<NextKeyMarker>" + X.esc(lastKey) + "</NextKeyMarker><NextVersionIdMarker>null</NextVersionIdMarker>") }
 for _, o := range contents {
-k := xmlEsc(encodeS3Key(o.Key, encType))
+k := X.esc(encodeS3Key(o.Key, encType))
 if o.Deleted == 1 {
-b.WriteString("<DeleteMarker><Key>" + k + "</Key><VersionId>null</VersionId><IsLatest>true</IsLatest><LastModified>" + xmlEsc(o.LastModified) + "</LastModified></DeleteMarker>")
+b.WriteString("<DeleteMarker><Key>" + k + "</Key><VersionId>null</VersionId><IsLatest>true</IsLatest><LastModified>" + X.esc(o.LastModified) + "</LastModified></DeleteMarker>")
 continue
 }
-b.WriteString("<Version><Key>" + k + "</Key><VersionId>null</VersionId><IsLatest>true</IsLatest><LastModified>" + xmlEsc(o.LastModified) + "</LastModified><ETag>" + xmlEsc(o.Etag) + "</ETag><Size>" + strconv.FormatInt(o.Size, 10) + "</Size><StorageClass>STANDARD</StorageClass></Version>")
+b.WriteString("<Version><Key>" + k + "</Key><VersionId>null</VersionId><IsLatest>true</IsLatest><LastModified>" + X.esc(o.LastModified) + "</LastModified><ETag>" + X.esc(o.Etag) + "</ETag><Size>" + strconv.FormatInt(o.Size, 10) + "</Size><StorageClass>STANDARD</StorageClass></Version>")
 }
 for _, cp := range prefixes {
-b.WriteString("<CommonPrefixes><Prefix>" + xmlEsc(encodeS3Key(cp, encType)) + "</Prefix></CommonPrefixes>")
+b.WriteString("<CommonPrefixes><Prefix>" + X.esc(encodeS3Key(cp, encType)) + "</Prefix></CommonPrefixes>")
 }
-if encType != "" { b.WriteString("<EncodingType>" + xmlEsc(encType) + "</EncodingType>") }
+if encType != "" { b.WriteString("<EncodingType>" + X.esc(encType) + "</EncodingType>") }
 b.WriteString("</ListVersionsResult>")
 R b.String()
 }
@@ -335,17 +331,20 @@ prefix := ctx.Query["prefix"]
 filtered := ups | ?(prefix == "" || strings.HasPrefix(.key, prefix))
 var b strings.Builder
 b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListMultipartUploadsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">")
-b.WriteString("<Bucket>" + xmlEsc(name) + "</Bucket><IsTruncated>false</IsTruncated>")
+b.WriteString("<Bucket>" + X.esc(name) + "</Bucket><IsTruncated>false</IsTruncated>")
 for _, u := range filtered {
-b.WriteString("<Upload><Key>" + xmlEsc(u.Key) + "</Key><UploadId>" + xmlEsc(u.UploadId) + "</UploadId><StorageClass>STANDARD</StorageClass><Initiated>" + xmlEsc(u.CreatedAt) + "</Initiated></Upload>")
+b.WriteString("<Upload><Key>" + X.esc(u.Key) + "</Key><UploadId>" + X.esc(u.UploadId) + "</UploadId><StorageClass>STANDARD</StorageClass><Initiated>" + X.esc(u.CreatedAt) + "</Initiated></Upload>")
 }
 b.WriteString("</ListMultipartUploadsResult>")
 R b.String()
 }
 
 F postBucket(ctx:ReqCtx)->?any{
-cred := authS3(ctx)!
 name := ctx.Params["bucket"]
+if strings.HasPrefix(strings.ToLower(lowerHeaders(ctx)["content-type"]), "multipart/form-data") {
+return postObjectForm(ctx, name)
+}
+cred := authS3(ctx)!
 bk, err := findBucket(name)
 FAIL err != nil 404 "NoSuchBucket|The specified bucket does not exist"
 FAIL bk.Owner != cred.UserId 403 "AccessDenied|Access Denied"
@@ -409,11 +408,11 @@ var b strings.Builder
 b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?><DeleteResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">")
 if !req.Quiet {
 for _, k := range deleted {
-b.WriteString("<Deleted><Key>" + xmlEsc(k) + "</Key></Deleted>")
+b.WriteString("<Deleted><Key>" + X.esc(k) + "</Key></Deleted>")
 }
 }
 for _, de := range delErrs {
-b.WriteString("<Error><Key>" + xmlEsc(de.Key) + "</Key><Code>" + xmlEsc(de.Code) + "</Code><Message>" + xmlEsc(de.Msg) + "</Message></Error>")
+b.WriteString("<Error><Key>" + X.esc(de.Key) + "</Key><Code>" + X.esc(de.Code) + "</Code><Message>" + X.esc(de.Msg) + "</Message></Error>")
 }
 b.WriteString("</DeleteResult>")
 R b.String()

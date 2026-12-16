@@ -10,7 +10,7 @@ Raw output of every run is stored in `bench/results/`.
 | **Dens** | **217** (−65.9%) | **213** (−66.6%) | **2,397** (−58.2%) | 3 seeds | 6,293 (2,024 + 2,154 + 2,115) | 836 | **0** | 0 |
 | **Go** (`go_ref/main.go`) | 637 | 637 | 5,731 | 3 seeds | 6,412 (2,010 + 2,174 + 2,228) | 877 | **0** | 0 |
 
-Dens emits ~2,700 lines of standard `gofmt`-formatted Go (including generated SQLite `STORE` CRUD/Tx helpers, `QUERY` runners, `FSM` transition table, `T.Validate()`, HS256 JWT `AUTH`, and `net/http` route wrappers).
+Dens emits ~2,770 lines of standard `gofmt`-formatted Go (including generated SQLite `STORE` CRUD/Tx helpers, `QUERY` runners, `FSM` transition table, `T.Validate()`, HS256 JWT `AUTH`, and `net/http` route wrappers).
 
 ## 2. Why the size gap is larger here than in Petstore / RealWorld
 
@@ -46,3 +46,9 @@ Logged transparently for the v1.0 recursive-descent parser roadmap:
 - The OpenAPI spec was designed for this service (rather than imported from a third-party legacy spec) so that request/response schemas are self-consistent from the start.
 - Both servers run against SQLite `:memory:` with `SetMaxOpenConns(1)` and a single RW lock; throughput/concurrency scaling under Postgres is not measured here.
 - Passing 6,293+ generated test cases does not prove the absence of bugs.
+
+## 6. Real PostgreSQL 14 verification (2026-12-16)
+
+Tested on a temporary copy with `dialect=postgres` and `github.com/lib/pq` against local PostgreSQL 14 (`dens_test`, without modifying the SQLite example):
+- **Bug found & fixed in Dens (`internal/codegen/store.go`):** `STORE ... dialect=postgres` previously mapped `i` (`int`, 64-bit on 64-bit Go) to Postgres 32-bit `INTEGER`, causing `pq: value "99900000000" is out of range for type integer (22003)` on `orders.total_cents`. Fixed by mapping `int` to `BIGINT` on Postgres (regression test added in `TestV099PostgresListWherePlaceholders`).
+- **Result after fix:** inline tests **PASS** + Schemathesis (`--checks all --max-examples 150 --seed 1`) **1,390 / 1,390 passed, 0 failures** (129 stateful scenarios). *(Note: on an earlier seed run, Schemathesis generated a NUL byte `\u0000` inside `sku`, which Postgres `TEXT` rejects with SQLSTATE `22021` whereas SQLite accepts it — a real Postgres vs. SQLite difference, not a Dens bug.)*

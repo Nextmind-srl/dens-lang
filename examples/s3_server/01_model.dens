@@ -70,17 +70,11 @@ code, text = parts[0], parts[1]
 } else if msg != "" {
 code = msg
 }
-R "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>" + xmlEsc(code) + "</Code><Message>" + xmlEsc(text) + "</Message><RequestId>" + rid + "</RequestId><HostId>dens-s3</HostId></Error>"
+R "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>" + X.esc(code) + "</Code><Message>" + X.esc(text) + "</Message><RequestId>" + rid + "</RequestId><HostId>dens-s3</HostId></Error>"
 }
 
 F newRequestId()->s{
 R strings.ToUpper(sha256Hex([]byte(strconv.FormatInt(time.Now().UnixNano(), 10) + strconv.Itoa(rand.Int())))[0:16])
-}
-
-F xmlEsc(s:s)->s{
-var b strings.Builder
-_ = xml.EscapeText(&b, []byte(s))
-R b.String()
 }
 
 F openS3(dbPath:s,blobDir:s)->?{

@@ -34,4 +34,6 @@ sp=()
 for t in $SPECIAL; do sp+=("s3tests/functional/test_s3.py::$t"); done
 echo "== C: 2 tests with AWS_REQUEST_CHECKSUM_CALCULATION=when_required"
 AWS_REQUEST_CHECKSUM_CALCULATION=when_required python3 -m pytest "${sp[@]}" --tb=short -q || rc=1
+echo "== D: 34 browser POST object tests (policy + HMAC-SHA1)"
+python3 -m pytest s3tests/functional/test_s3.py -k "test_post_object and not (tags or checksum)" --tb=short -q || rc=1
 exit $rc

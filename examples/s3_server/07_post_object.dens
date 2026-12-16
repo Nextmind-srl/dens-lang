@@ -1,0 +1,199 @@
+M main
+// Browser POST Object upload (multipart/form-data) with S3 Policy + HMAC-SHA1 signature verification.
+I crypto/sha1
+I mime
+I mime/multipart
+
+F hmacSha1(key:[]byte,data:[]byte)->[]byte{
+mac := hmac.New(sha1.New, key)
+_, _ = mac.Write(data)
+R mac.Sum(nil)
+}
+
+F postObjectForm(ctx:ReqCtx,bucket:s)->?any{
+bk, err := findBucket(bucket)
+FAIL err != nil 404 "NoSuchBucket|The specified bucket does not exist"
+hdrs := lowerHeaders(ctx)
+_, params, mErr := mime.ParseMediaType(hdrs["content-type"])
+FAIL mErr != nil || params["boundary"] == "" 400 "MalformedPOSTRequest|Missing multipart boundary"
+
+// Read form fields (starting from ctx.Form for standard text fields, plus multipart parts for files=... clients)
+fields := map[string]string{}
+for k, v := range ctx.Form {
+fields[strings.ToLower(k)] = v
+}
+var fileData []byte
+fileName := ""
+hasFile := false
+mr := multipart.NewReader(bytes.NewReader([]byte(ctx.Body)), params["boundary"])
+for {
+p, pErr := mr.NextPart()
+if pErr != nil { break }
+fn := p.FormName()
+b, _ := io.ReadAll(p)
+if strings.ToLower(fn) == "file" {
+if !hasFile {
+fileData = b
+fileName = p.FileName()
+hasFile = true
+}
+continue
+}
+if fn != "" {
+fields[strings.ToLower(fn)] = string(b)
+}
+}
+FAIL !hasFile 400 "InvalidArgument|POST requires exactly one file upload per request."
+
+key := fields["key"]
+FAIL key == "" 400 "InvalidArgument|Bucket POST must contain a field named 'key'."
+if strings.Contains(key, "${filename}") {
+key = strings.ReplaceAll(key, "${filename}", fileName)
+}
+acl := fields["acl"]
+acl = ? acl == "" => "private"
+aclVal := cannedAcl(acl)!
+
+ak := fields["awsaccesskeyid"]
+policyB64 := fields["policy"]
+sigB64 := fields["signature"]
+hasAnyAuth := ak != "" || policyB64 != "" || sigB64 != ""
+
+if !hasAnyAuth {
+FAIL bk.Acl != "public-read-write" 403 "AccessDenied|Anonymous POST requires public-read-write bucket ACL"
+} else {
+FAIL ak == "" || policyB64 == "" || sigB64 == "" 400 "InvalidArgument|Bucket POST must contain AWSAccessKeyId, policy, and signature"
+cred, cErr := findCred(ak)
+FAIL cErr != nil 403 "InvalidAccessKeyId|The AWS Access Key Id you provided does not exist in our records."
+expSig := base64.StdEncoding.EncodeToString(hmacSha1([]byte(cred.SecretKey), []byte(policyB64)))
+FAIL !hmac.Equal([]byte(expSig), []byte(sigB64)) 403 "SignatureDoesNotMatch|The request signature we calculated does not match the signature you provided."
+FAIL bk.Owner != cred.UserId && bk.Acl != "public-read-write" 403 "AccessDenied|Access Denied"
+validatePostPolicy(policyB64, bucket, key, fields, int64(len(fileData)))!
+}
+
+ct := fields["content-type"]
+ct = ? ct == "" => "binary/octet-stream"
+meta := map[string]string{}
+for k, v := range fields {
+if strings.HasPrefix(k, "x-amz-meta-") {
+meta[strings.TrimPrefix(k, "x-amz-meta-")] = v
+} else if k == "cache-control" || k == "expires" {
+meta["__hdr_"+k] = v
+}
+}
+
+etag := "\"" + md5Hex(fileData) + "\""
+rel := uniqueBlob(bucket + "/" + key + "/post")
+writeBlob(rel, fileData)!
+existing, exErr := findObj(bucket, key)
+oldDisk := ""
+rec := ObjMeta{Bucket: bucket, Key: key, Size: int64(len(fileData)), Etag: etag, ContentType: ct, MetaJson: J.encode(meta), DiskPath: rel, LastModified: nowISO(), Acl: aclVal}
+if exErr == nil {
+rec.Id = existing.Id
+oldDisk = existing.DiskPath
+}
+_ = SaveObjMeta(rec)!
+if oldDisk != "" && oldDisk != rel { removeBlob(oldDisk) }
+
+loc := "http://" + ctx.Headers["Host"] + "/" + bucket + "/" + key
+ctx.Out["ETag"] = etag
+ctx.Out["Location"] = loc
+
+redir := fields["success_action_redirect"]
+if redir == "" { redir = fields["redirect"] }
+if redir != "" {
+sep := ? strings.Contains(redir, "?") => "&" | _ => "?"
+ctx.Out["Location"] = redir + sep + "bucket=" + url.QueryEscape(bucket) + "&key=" + url.QueryEscape(key) + "&etag=" + url.QueryEscape(etag)
+ctx.Out[":status"] = "303"
+R ""
+}
+sas := fields["success_action_status"]
+if sas == "200" {
+ctx.Out[":status"] = "200"
+R ""
+}
+if sas == "201" {
+ctx.Out[":status"] = "201"
+R "<?xml version=\"1.0\" encoding=\"UTF-8\"?><PostResponse><Location>" + X.esc(loc) + "</Location><Bucket>" + X.esc(bucket) + "</Bucket><Key>" + X.esc(key) + "</Key><ETag>" + X.esc(etag) + "</ETag></PostResponse>"
+}
+ctx.Out[":status"] = "204"
+R nil
+}
+
+F validatePostPolicy(policyB64:s,bucket:s,key:s,fields:{s:s},fileSize:i64)->?{
+raw, err := base64.StdEncoding.DecodeString(policyB64)
+FAIL err != nil 400 "InvalidPolicyDocument|Invalid base64 policy"
+var doc map[string]any
+FAIL json.Unmarshal(raw, &doc) != nil 400 "InvalidPolicyDocument|Invalid JSON policy"
+expRaw, hasExp := doc["expiration"]
+FAIL !hasExp 400 "InvalidPolicyDocument|Invalid Policy: Policy missing expiration"
+expStr, okStr := expRaw.(string)
+FAIL !okStr 400 "InvalidPolicyDocument|Invalid Policy: Invalid expiration"
+expT, tErr := time.Parse("2006-01-02T15:04:05Z", expStr)
+if tErr != nil {
+expT, tErr = time.Parse("2006-01-02T15:04:05.000Z", expStr)
+}
+FAIL tErr != nil 400 "InvalidPolicyDocument|Invalid Policy: Invalid expiration date format"
+FAIL time.Now().UTC().After(expT) 403 "AccessDenied|Invalid according to Policy: Policy expired."
+
+condRaw, hasCond := doc["conditions"]
+FAIL !hasCond 400 "InvalidPolicyDocument|Invalid Policy: Policy missing conditions"
+conds, okConds := condRaw.([]any)
+FAIL !okConds 400 "InvalidPolicyDocument|Invalid Policy: conditions must be a list"
+
+// Build effective field values (including real URL bucket & expanded key)
+eff := map[string]string{"bucket": bucket, "key": key}
+for k, v := range fields {
+if k != "key" && k != "bucket" { eff[k] = v }
+}
+covered := map[string]bool{}
+
+for _, c := range conds {
+if m, isMap := c.(map[string]any); isMap {
+FAIL len(m) != 1 400 "InvalidPolicyDocument|Invalid Policy: condition map must have 1 key"
+for k, v := range m {
+lk := strings.ToLower(k)
+vs, okV := v.(string)
+FAIL !okV 400 "InvalidPolicyDocument|Invalid Policy: condition value must be string"
+actual, exists := eff[lk]
+FAIL !exists || actual != vs 403 "AccessDenied|Invalid according to Policy: Policy Condition failed"
+covered[lk] = true
+}
+continue
+}
+arr, isArr := c.([]any)
+FAIL !isArr || len(arr) != 3 400 "InvalidPolicyDocument|Invalid Policy: condition array must have 3 elements"
+op, okOp := arr[0].(string)
+FAIL !okOp 400 "InvalidPolicyDocument|Invalid Policy: operator must be string"
+op = strings.ToLower(op)
+if op == "content-length-range" {
+minF, ok1 := arr[1].(float64)
+maxF, ok2 := arr[2].(float64)
+FAIL !ok1 || !ok2 || minF < 0 || maxF < minF 400 "InvalidPolicyDocument|Invalid Policy: invalid content-length-range"
+FAIL fileSize < int64(minF) 400 "EntityTooSmall|Your proposed upload is smaller than the minimum allowed size"
+FAIL fileSize > int64(maxF) 400 "EntityTooLarge|Your proposed upload exceeds the maximum allowed size"
+continue
+}
+FAIL op != "eq" && op != "starts-with" 400 "InvalidPolicyDocument|Invalid Policy: unsupported condition operator"
+fld, okF := arr[1].(string)
+val, okV := arr[2].(string)
+FAIL !okF || !okV || !strings.HasPrefix(fld, "$") 400 "InvalidPolicyDocument|Invalid Policy: invalid condition field"
+lk := strings.ToLower(strings.TrimPrefix(fld, "$"))
+actual, exists := eff[lk]
+if op == "eq" {
+FAIL !exists || actual != val 403 "AccessDenied|Invalid according to Policy: Policy Condition failed"
+} else {
+FAIL !exists || !strings.HasPrefix(actual, val) 403 "AccessDenied|Invalid according to Policy: Policy Condition failed"
+}
+covered[lk] = true
+}
+
+// Every non-ignored request field must be covered by at least one policy condition
+for k := range fields {
+if k == "awsaccesskeyid" || k == "signature" || k == "policy" || k == "file" || k == "submit" || strings.HasPrefix(k, "x-ignore-") {
+continue
+}
+FAIL !covered[k] 403 => "AccessDenied|Invalid according to Policy: Extra input fields: " + k
+}
+R nil
+}

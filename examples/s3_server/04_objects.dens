@@ -161,7 +161,7 @@ ts := nowISO()
 rec := ObjMeta{Bucket: dstBk.Name, Key: dstKey, Size: srcObj.Size, Etag: srcObj.Etag, ContentType: ct, MetaJson: meta, DiskPath: rel, LastModified: ts, Acl: acl}
 done := commitObject(rec, map[string]string{}, rel)!
 versionHeader(ctx, dstBk, done)
-R "<?xml version=\"1.0\" encoding=\"UTF-8\"?><CopyObjectResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><LastModified>" + xmlEsc(ts) + "</LastModified><ETag>" + xmlEsc(srcObj.Etag) + "</ETag></CopyObjectResult>"
+R "<?xml version=\"1.0\" encoding=\"UTF-8\"?><CopyObjectResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><LastModified>" + X.esc(ts) + "</LastModified><ETag>" + X.esc(srcObj.Etag) + "</ETag></CopyObjectResult>"
 }
 
 F checkConditionals(ctx:ReqCtx,hdrs:{s:s},etag:s,lastModISO:s)->?b{
@@ -395,7 +395,7 @@ ct = ? ct == "" => "application/octet-stream"
 uid := sha256Hex([]byte(bucket + "/" + key + "/" + strconv.FormatInt(time.Now().UnixNano(), 10) + strconv.Itoa(rand.Int())))[0:24]
 mp := Multipart{UploadId: uid, Bucket: bucket, Key: key, Owner: cred.UserId, ContentType: ct, MetaJson: extractUserMeta(ctx), State: Initiated, CreatedAt: nowISO()}
 _ = SaveMultipart(mp)!
-R "<?xml version=\"1.0\" encoding=\"UTF-8\"?><InitiateMultipartUploadResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Bucket>" + xmlEsc(bucket) + "</Bucket><Key>" + xmlEsc(key) + "</Key><UploadId>" + xmlEsc(uid) + "</UploadId></InitiateMultipartUploadResult>"
+R "<?xml version=\"1.0\" encoding=\"UTF-8\"?><InitiateMultipartUploadResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Bucket>" + X.esc(bucket) + "</Bucket><Key>" + X.esc(key) + "</Key><UploadId>" + X.esc(uid) + "</UploadId></InitiateMultipartUploadResult>"
 }
 
 F checkUpload(uid:s,bucket:s,key:s)->?Multipart{
@@ -466,7 +466,7 @@ rel := uniqueBlob("part/" + uid + "/" + strconv.Itoa(pn))
 writeBlob(rel, data)!
 etag := "\"" + md5Hex(data) + "\""
 savePartRec(uid, pn, rel, int64(len(data)), etag)!
-R "<?xml version=\"1.0\" encoding=\"UTF-8\"?><CopyPartResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><LastModified>" + xmlEsc(nowISO()) + "</LastModified><ETag>" + xmlEsc(etag) + "</ETag></CopyPartResult>"
+R "<?xml version=\"1.0\" encoding=\"UTF-8\"?><CopyPartResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><LastModified>" + X.esc(nowISO()) + "</LastModified><ETag>" + X.esc(etag) + "</ETag></CopyPartResult>"
 }
 
 F listPartsXML(bucket:s,key:s,uid:s)->?any{
@@ -474,9 +474,9 @@ _ = checkUpload(uid, bucket, key)!
 parts := listPartsFor(uid)!
 var b strings.Builder
 b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListPartsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">")
-b.WriteString("<Bucket>" + xmlEsc(bucket) + "</Bucket><Key>" + xmlEsc(key) + "</Key><UploadId>" + xmlEsc(uid) + "</UploadId><StorageClass>STANDARD</StorageClass><IsTruncated>false</IsTruncated>")
+b.WriteString("<Bucket>" + X.esc(bucket) + "</Bucket><Key>" + X.esc(key) + "</Key><UploadId>" + X.esc(uid) + "</UploadId><StorageClass>STANDARD</StorageClass><IsTruncated>false</IsTruncated>")
 for _, p := range parts {
-b.WriteString("<Part><PartNumber>" + strconv.Itoa(p.PartNumber) + "</PartNumber><LastModified>" + xmlEsc(p.LastModified) + "</LastModified><ETag>" + xmlEsc(p.Etag) + "</ETag><Size>" + strconv.FormatInt(p.Size, 10) + "</Size></Part>")
+b.WriteString("<Part><PartNumber>" + strconv.Itoa(p.PartNumber) + "</PartNumber><LastModified>" + X.esc(p.LastModified) + "</LastModified><ETag>" + X.esc(p.Etag) + "</ETag><Size>" + strconv.FormatInt(p.Size, 10) + "</Size></Part>")
 }
 b.WriteString("</ListPartsResult>")
 R b.String()
@@ -489,21 +489,24 @@ FAIL err != nil || mp.Bucket != bucket || mp.Key != key || mp.State == Aborted 4
 if mp.State == Completed {
 doneObj, dErr := findObj(bucket, key)
 FAIL dErr != nil 404 "NoSuchUpload|The specified multipart upload does not exist."
-R "<?xml version=\"1.0\" encoding=\"UTF-8\"?><CompleteMultipartUploadResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Location>/" + xmlEsc(bucket) + "/" + xmlEsc(key) + "</Location><Bucket>" + xmlEsc(bucket) + "</Bucket><Key>" + xmlEsc(key) + "</Key><ETag>" + xmlEsc(doneObj.Etag) + "</ETag></CompleteMultipartUploadResult>"
+R "<?xml version=\"1.0\" encoding=\"UTF-8\"?><CompleteMultipartUploadResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Location>/" + X.esc(bucket) + "/" + X.esc(key) + "</Location><Bucket>" + X.esc(bucket) + "</Bucket><Key>" + X.esc(key) + "</Key><ETag>" + X.esc(doneObj.Etag) + "</ETag></CompleteMultipartUploadResult>"
 }
 FAIL mp.State.CanTransition(Completed) != nil 409 "InvalidRequest|Upload is not in Initiated state"
 type cPart struct {
-PartNumber int    `xml:"PartNumber"`
-ETag       string `xml:"ETag"`
+PartNumber int
+ETag       string
 }
-type cReq struct {
-Parts []cPart `xml:"Part"`
-}
-var req cReq
-FAIL xml.Unmarshal(rawPayload(ctx), &req) != nil || len(req.Parts) == 0 400 "MalformedXML|The XML you provided was not well-formed"
+rawXml := string(rawPayload(ctx))
+nParts := X.count(rawXml, "Part")
+pNums := X.strs(rawXml, "Part.PartNumber")
+pEtags := X.strs(rawXml, "Part.ETag")
+FAIL !X.valid(rawXml) || nParts == 0 || len(pNums) != nParts || len(pEtags) != nParts 400 "MalformedXML|The XML you provided was not well-formed"
 // a part number listed twice in a row (a re-sent part) counts once: the last entry wins
 var listed []cPart
-for _, p := range req.Parts {
+for i := 0; i < nParts; i++ {
+pn, pErr := strconv.Atoi(pNums[i])
+FAIL pErr != nil 400 "MalformedXML|The XML you provided was not well-formed"
+p := cPart{PartNumber: pn, ETag: pEtags[i]}
 if n := len(listed); n > 0 && listed[n-1].PartNumber == p.PartNumber {
 listed[n-1] = p
 continue
@@ -567,7 +570,7 @@ DeletePartTx(tx, sp.Id)!
 }
 for _, sp := range stored { removeBlob(sp.DiskPath) }
 versionHeader(ctx, bk, done)
-R "<?xml version=\"1.0\" encoding=\"UTF-8\"?><CompleteMultipartUploadResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Location>/" + xmlEsc(bucket) + "/" + xmlEsc(key) + "</Location><Bucket>" + xmlEsc(bucket) + "</Bucket><Key>" + xmlEsc(key) + "</Key><ETag>" + xmlEsc(finalEtag) + "</ETag></CompleteMultipartUploadResult>"
+R "<?xml version=\"1.0\" encoding=\"UTF-8\"?><CompleteMultipartUploadResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Location>/" + X.esc(bucket) + "/" + X.esc(key) + "</Location><Bucket>" + X.esc(bucket) + "</Bucket><Key>" + X.esc(key) + "</Key><ETag>" + X.esc(finalEtag) + "</ETag></CompleteMultipartUploadResult>"
 }
 
 F abortMultipart(bucket:s,key:s,uid:s,ctx:ReqCtx)->?any{
