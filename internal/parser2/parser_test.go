@@ -418,3 +418,107 @@ F safeInc(ctx:ReqCtx)->?any {
 		t.Fatalf("expected 0 diagnostics with HTTP * [lock], got %v", d2)
 	}
 }
+
+func TestStep3MacrosConcurrencyPipelinesAndTypedCoalesce(t *testing.T) {
+	src := `M main
+T Item(id:i, name:s, price:i)
+
+F process(xs:[]Item, limit:i)->?s {
+	effLimit := limit ?? 10
+	top := xs | sort(.price desc) | take(effLimit) | rev | uniq | @(.name) | join(",")
+	lastItem := xs | last
+	_ = lastItem
+	par {
+		fmt.Println("a")
+		fmt.Println("b")
+	}
+	spawn {
+		fmt.Println("bg")
+	}
+	retry(3) {
+		FAIL top == "" 500 "empty"
+	}
+	timeout(250) {
+		FAIL effLimit < 0 400 "neg"
+	}
+	TX {
+		_ = top
+	}
+	R top
+}
+
+TEST "inline test checked" {
+	x := Item{Id: 1, Name: "ok", Price: 5}
+	_ = x.Name
+}
+`
+	mod := &Module{}
+	diags := ParseFile("step3.dens", src, mod)
+	diags = append(diags, Check(mod)...)
+	if len(diags) != 0 {
+		for _, d := range diags {
+			t.Errorf("unexpected diag:\n%s", d.Format())
+		}
+		t.FailNow()
+	}
+	if len(mod.Tests) != 1 || mod.Tests[0].Name != "inline test checked" {
+		t.Fatalf("expected 1 parsed TEST block, got %d", len(mod.Tests))
+	}
+	goCode, err := EmitFuncGo(mod.Funcs[0])
+	if err != nil {
+		t.Fatalf("EmitFuncGo failed: %v", err)
+	}
+	for _, want := range []string{"== 0", "sort.SliceStable", "strings.Join", "sync.WaitGroup", "go func()", "time.After("} {
+		if !strings.Contains(goCode, want) {
+			t.Errorf("expected %q in emitted Go:\n%s", want, goCode)
+		}
+	}
+	fset := token.NewFileSet()
+	if _, err := parser.ParseFile(fset, "step3.go", "package main\n"+goCode, 0); err != nil {
+		t.Fatalf("emitted Go failed go/parser: %v\n%s", err, goCode)
+	}
+}
+
+func TestStep4StaticChecksE017E018E019(t *testing.T) {
+	src := `M main
+FSM OrderStatus(CREATED->PAID|CANCELLED, PAID->SHIPPED)
+T Order(id:i, status:OrderStatus, broken:GhostType)
+STORE Order in db as "orders"
+
+F helper(a:i, b:s)->s {
+	R b
+}
+
+F badCalls(o:Order)->?any {
+	_ = CanTransitionOrderStatus("PAID", "SHIPED")
+	_ = helper(1)
+	_ = SaveOrder(o, 123)!
+	R o
+}
+
+TEST "catches field typo in TEST" {
+	o := Order{Id: 1}
+	_ = o.NonExistentField
+}
+`
+	mod := &Module{}
+	diags := ParseFile("step4.dens", src, mod)
+	diags = append(diags, Check(mod)...)
+	got := map[string]int{}
+	for _, d := range diags {
+		got[d.Code]++
+		t.Log("\n" + d.Format())
+	}
+	if got["E017"] != 1 {
+		t.Errorf("expected 1 E017 (unknown field type), got %d", got["E017"])
+	}
+	if got["E018"] != 1 {
+		t.Errorf("expected 1 E018 (unknown FSM state), got %d", got["E018"])
+	}
+	if got["E019"] != 2 {
+		t.Errorf("expected 2 E019 (local F + STORE arity), got %d", got["E019"])
+	}
+	if got["E015"] != 1 {
+		t.Errorf("expected 1 E015 (field typo inside TEST block), got %d", got["E015"])
+	}
+}

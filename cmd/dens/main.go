@@ -102,16 +102,19 @@ func main() {
 			filepath.Base(args[0]), nFiles, len(mod.Types), len(mod.Stores), len(mod.Routes), len(mod.Funcs), warnCount)
 	case "emit":
 		if len(args) < 1 {
-			fatal("Uso: dens emit <file_or_dir> [--v2] [--clean] [--allow-races]")
+			fatal("Uso: dens emit <file_or_dir> [--clean] [--legacy] [--allow-races]")
 		}
-		useV2 := os.Getenv("DENS_PARSER_V2") == "1"
-		cleanEmit := false
+		useV2 := os.Getenv("DENS_PARSER_LEGACY") != "1"
+		cleanEmit := useV2
 		allowRaces := false
 		for _, a := range args[1:] {
 			switch a {
 			case "--v2":
 				useV2 = true
 				cleanEmit = true
+			case "--legacy":
+				useV2 = false
+				cleanEmit = false
 			case "--clean":
 				cleanEmit = true
 			case "--allow-races":
@@ -141,10 +144,10 @@ func main() {
 		fmt.Print(out.GoSource)
 	case "build", "test":
 		if len(args) < 1 {
-			fatal("Uso: dens " + cmd + " <file.dens> [-o <output_binary>] [--v2] [--allow-races]")
+			fatal("Uso: dens " + cmd + " <file.dens> [-o <output_binary>] [--legacy] [--allow-races]")
 		}
 		outBin := ""
-		useV2 := os.Getenv("DENS_PARSER_V2") == "1"
+		useV2 := os.Getenv("DENS_PARSER_LEGACY") != "1"
 		allowRaces := false
 		for i := 1; i < len(args); i++ {
 			if args[i] == "-o" && i+1 < len(args) {
@@ -152,6 +155,8 @@ func main() {
 				i++
 			} else if args[i] == "--v2" {
 				useV2 = true
+			} else if args[i] == "--legacy" {
+				useV2 = false
 			} else if args[i] == "--allow-races" {
 				allowRaces = true
 			}

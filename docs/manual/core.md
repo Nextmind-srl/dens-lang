@@ -68,8 +68,9 @@ label(total) == "small"
 }
 ```
 
-## CLI & Parser v2 (`--v2`)
-- `dens check <dir>` — fast AST check before `go build` (Nim-style `file:line:col` errors + hints).
-- `dens build <dir> --v2` / `dens test <dir> --v2` — compile & test using the zero-regex AST emitter.
-- `dens emit <dir> --v2` (or `--clean`) — print clean `gofmt` Go without `//line` comments.
-- **Data-race guard `E016` (blocking by default in `--v2`):** mutating a module `VAR` inside an `HTTP` handler requires `[lock]` (or `HTTP * [lock]` or `sync.Mutex`); pass `--allow-races` only when using atomics/channels.
+## CLI & Parser v2 (Default on `parser-v2`)
+- `dens check <dir>` — fast AST check before `go build` (Nim-style `file:line:col` errors `E001–E019` + fix hints).
+- `dens build <dir>` / `dens test <dir>` — compile & test using the zero-regex AST emitter by default (`--legacy` falls back to the old regex parser).
+- `dens emit <dir>` — print clean `gofmt` Go without `//line` comments by default.
+- **Static guards:** `E016` blocks unprotected module `VAR` mutations in `HTTP` handlers without `[lock]` (or `HTTP * [lock]` or `sync.Mutex`; `--allow-races` downgrades to warning); `E017` validates `T` field types; `E018` validates `FSM` literal states; `E019` checks `F` and `STORE` call argument counts.
+- **Concurrency & pipelines:** `par { ... }`, `retry(n) { ... }`, `timeout(ms) { ... }`, `spawn { ... }`; pipeline stages `?`, `@`, `fold`, `first`, `last`, `sum`, `count`, `sort(.f [desc])`, `take(n)`, `rev`, `uniq`, `join(sep)`; typed `??` (string, numeric `0`, slice/ptr `nil`).

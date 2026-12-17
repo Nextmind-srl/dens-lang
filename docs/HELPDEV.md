@@ -24,8 +24,9 @@ Only the constructs on this page exist. Do not invent others.
 | `x = ? J.present(b, "bio") => J.str(b, "bio")` | `x = J.str(b, "bio", x)` (default when the key is absent) |
 | `J.str(ctx.Body, "user.email")` repeated | `in := J.sub(ctx.Body, "user")` then `J.str(in, "email")` |
 | `[lock]` on every route | one line `HTTP * [lock]` |
-| `E016` data-race error on `VAR` in HTTP handler (`--v2`) | add `[lock]` on the route or `HTTP * [lock]` (or guard with `sync.Mutex`; `--allow-races` downgrades to warning for atomics/channels) |
-| noisy `//line` comments in `dens emit` | `dens emit <dir> --v2` (or `--clean`); run `dens check <dir>` for fast AST diagnostics before `go build` |
+| `E016` data-race error on `VAR` in HTTP handler | add `[lock]` on the route or `HTTP * [lock]` (or guard with `sync.Mutex`; `--allow-races` downgrades to warning for atomics/channels) |
+| `E017`/`E018`/`E019` pre-transpilation errors | `E017` = unknown field type in `T(...)`; `E018` = unknown `FSM` state literal; `E019` = wrong argument count on local `F` or `STORE` call |
+| noisy `//line` comments in `dens emit` | `dens emit <dir>` emits clean Go by default on `parser-v2` (`--legacy` for old regex parser); run `dens check <dir>` for fast AST diagnostics |
 | `n := xs \| ?(...) \| count` then `FAIL n > 0 ...` | `FAIL xs \| ?(...) \| count > 0 409 "x: taken"` (a pipeline is an expression) |
 | `port := os.Getenv("PORT")` + `port = ? port == "" => "8000"` | `port := os.Getenv("PORT") ?? "8000"` (`??` on a single value = default when empty) |
 | a loop calling `GetUser`/`CountX` for every row (N+1 queries) | one `QUERY rows(...)->[]Row in db "SELECT ... JOIN ..."` |

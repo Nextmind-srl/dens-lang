@@ -11,7 +11,14 @@ type Module struct {
 	Routes          []*HTTPRoute
 	Vars            []*VarDecl
 	Funcs           []*FuncDecl
+	Tests           []*TestDecl
 	Sources         map[string][]string // file -> source lines for Nim-style snippets
+}
+
+type TestDecl struct {
+	Name string
+	Body []Stmt
+	Span Span
 }
 
 type FieldDecl struct {
@@ -100,8 +107,10 @@ type AssignStmt struct {
 }
 
 type BlockStmt struct {
-	Kind      string // "", "tx", "if", "for", "switch"
+	Kind      string // "", "tx", "if", "for", "switch", "par", "retry", "timeout", "spawn"
 	DBVar     string // for `TX in db`
+	InMemory  bool   // true for `TX { ... }` without SQL DB
+	Arg       Expr   // retry count `retry(3)` or timeout duration `timeout(500)`
 	HeaderRaw string // raw Go header between `if`/`for`/`switch` and `{`
 	Cond      Expr   // optional header expr
 	Stmts     []Stmt
@@ -182,9 +191,10 @@ type BinaryExpr struct {
 }
 
 type CoalesceExpr struct {
-	Left  Expr
-	Right Expr
-	Span  Span
+	Left     Expr
+	Right    Expr
+	LeftType string // inferred by checker for numeric/slice/pointer ??
+	Span     Span
 }
 
 type BangExpr struct {
@@ -224,9 +234,10 @@ type CompLitExpr struct {
 }
 
 type PipeStage struct {
-	Op       string // "?", "@", "fold", "first", "sum", "count", "sort", "take", "rev"
+	Op       string // "?", "@", "fold", "first", "last", "sum", "count", "sort", "take", "rev", "uniq", "join"
 	Args     []Expr
 	ProjType string // inferred element type after `@(...)` (e.g. "string", "int", "Todo")
+	SortDesc bool   // true for `| sort(.field desc)`
 	Span     Span
 }
 

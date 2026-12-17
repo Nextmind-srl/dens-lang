@@ -10,6 +10,7 @@ func Check(mod *Module) []Diagnostic {
 	c := &checker{
 		mod:    mod,
 		types:  map[string]*TypeDecl{},
+		fsms:   map[string]*FSMDecl{},
 		funcs:  map[string]*FuncDecl{},
 		stores: map[string]*StoreDecl{},
 		vars:   map[string]string{},
@@ -17,11 +18,24 @@ func Check(mod *Module) []Diagnostic {
 	for _, td := range mod.Types {
 		c.types[td.Name] = td
 	}
+	for _, fd := range mod.FSMs {
+		c.fsms[fd.Name] = fd
+	}
 	for _, fn := range mod.Funcs {
 		c.funcs[fn.Name] = fn
 	}
 	for _, vd := range mod.Vars {
 		c.vars[vd.Name] = normalizeType(vd.Type)
+	}
+	// Step 4: E017 validate T(...) field types against built-ins, declared T, and declared FSMs
+	for _, td := range mod.Types {
+		for _, f := range td.Fields {
+			if f.Type != "" && !c.isValidFieldType(f.Type) {
+				c.err("E017", f.Span,
+					fmt.Sprintf("field %q on type %q references unknown type %q", f.Name, td.Name, f.Type),
+					fmt.Sprintf("use a Dens built-in (s, i, i64, f, b, money, any, []T, {s:any}) or a declared T/FSM (%s)", c.typeAndFSMNames()))
+			}
+		}
 	}
 	for _, st := range mod.Stores {
 		c.stores[st.TypeName] = st
@@ -41,6 +55,13 @@ func Check(mod *Module) []Diagnostic {
 	for _, fn := range mod.Funcs {
 		c.checkFunc(fn)
 	}
+	for _, td := range mod.Tests {
+		env := map[string]string{}
+		for k, v := range c.vars {
+			env[k] = v
+		}
+		c.checkStmts(&FuncDecl{Name: "TEST " + td.Name, Return: "?any"}, td.Body, env, true)
+	}
 	c.checkHTTPDataRaces()
 	return c.diags
 }
@@ -48,10 +69,58 @@ func Check(mod *Module) []Diagnostic {
 type checker struct {
 	mod    *Module
 	types  map[string]*TypeDecl
+	fsms   map[string]*FSMDecl
 	funcs  map[string]*FuncDecl
 	stores map[string]*StoreDecl
 	vars   map[string]string
 	diags  []Diagnostic
+}
+
+var builtinFieldTypes = map[string]bool{
+	"s": true, "i": true, "i64": true, "f": true, "b": true, "money": true, "any": true,
+	"string": true, "int": true, "int64": true, "int32": true, "uint": true, "uint64": true,
+	"float64": true, "float32": true, "bool": true, "byte": true, "rune": true, "error": true,
+	"ReqCtx": true, "time.Time": true, "time.Duration": true,
+}
+
+func (c *checker) isValidFieldType(raw string) bool {
+	t := strings.TrimSpace(strings.TrimPrefix(raw, "?"))
+	for strings.HasPrefix(t, "[]") || strings.HasPrefix(t, "*") || strings.HasPrefix(t, "...") {
+		t = strings.TrimPrefix(t, "[]")
+		t = strings.TrimPrefix(t, "*")
+		t = strings.TrimPrefix(t, "...")
+	}
+	if t == "" || strings.HasPrefix(t, "{") || strings.HasPrefix(t, "map[") || strings.HasPrefix(t, "func(") || strings.HasPrefix(t, "[") {
+		return true
+	}
+	if strings.Contains(t, ".") {
+		// Qualified Go type (e.g. sql.NullString, time.Time)
+		return true
+	}
+	if builtinFieldTypes[t] {
+		return true
+	}
+	if _, ok := c.types[t]; ok {
+		return true
+	}
+	if _, ok := c.fsms[t]; ok {
+		return true
+	}
+	return false
+}
+
+func (c *checker) typeAndFSMNames() string {
+	var names []string
+	for k := range c.types {
+		names = append(names, k)
+	}
+	for k := range c.fsms {
+		names = append(names, k)
+	}
+	if len(names) == 0 {
+		return "none declared"
+	}
+	return strings.Join(names, ", ")
 }
 
 func (c *checker) warn(code string, sp Span, msg, hint string) {
@@ -303,7 +372,12 @@ func (c *checker) checkStmts(fn *FuncDecl, stmts []Stmt, env map[string]string, 
 							fmt.Sprintf("TX references unknown database variable %q", s.DBVar),
 							fmt.Sprintf("declare `VAR %s:*sql.DB` or pass `%s` as a parameter", s.DBVar, s.DBVar))
 					}
+				} else if _, hasDB := env["db"]; !hasDB {
+					s.InMemory = true
 				}
+			}
+			if s.Arg != nil {
+				c.checkExpr(fn, s.Arg, env, canFail, "")
 			}
 			// Child scope inherits outer locals
 			child := map[string]string{}
@@ -350,11 +424,15 @@ func (c *checker) checkExpr(fn *FuncDecl, ex Expr, env map[string]string, canFai
 	case *CoalesceExpr:
 		c.checkExpr(fn, e.Left, env, canFail, pipeElemType)
 		c.checkExpr(fn, e.Right, env, canFail, pipeElemType)
+		if lt := c.inferExprType(e.Left, env); lt != "" {
+			e.LeftType = lt
+		}
 	case *CallExpr:
 		c.checkExpr(fn, e.Fun, env, canFail, pipeElemType)
 		for _, a := range e.Args {
 			c.checkExpr(fn, a, env, canFail, pipeElemType)
 		}
+		c.checkCallArityAndFSM(e)
 	case *IndexExpr:
 		c.checkExpr(fn, e.X, env, canFail, pipeElemType)
 		c.checkExpr(fn, e.Index, env, canFail, pipeElemType)
@@ -367,7 +445,7 @@ func (c *checker) checkExpr(fn *FuncDecl, ex Expr, env map[string]string, canFai
 	case *FieldExpr:
 		if e.X == nil && pipeElemType != "" {
 			// Implicit pipeline item `.field`: verify field exists on struct T!
-			if td, ok := c.types[pipeElemType]; ok {
+			if td, ok := c.types[pipeElemType]; ok && len(td.Fields) > 0 {
 				if !hasField(td, e.Field) {
 					c.err("E003", e.Span,
 						fmt.Sprintf("type %q has no field %q in pipeline expression", td.Name, e.Field),
@@ -378,7 +456,7 @@ func (c *checker) checkExpr(fn *FuncDecl, ex Expr, env map[string]string, canFai
 			c.checkExpr(fn, e.X, env, canFail, pipeElemType)
 			// Direct struct field access `x.Foo`: verify field exists on declared T!
 			recvType := strings.TrimPrefix(c.inferExprType(e.X, env), "*")
-			if td, ok := c.types[recvType]; ok {
+			if td, ok := c.types[recvType]; ok && len(td.Fields) > 0 {
 				// Allow generated Validate() method on T structs
 				if e.Field != "Validate" && !hasField(td, e.Field) {
 					c.err("E015", e.Span,
@@ -437,6 +515,89 @@ func (c *checker) checkExpr(fn *FuncDecl, ex Expr, env map[string]string, canFai
 			}
 		}
 	}
+}
+
+func (c *checker) checkCallArityAndFSM(e *CallExpr) {
+	id, ok := e.Fun.(*IdentExpr)
+	if !ok {
+		return
+	}
+	name := id.Name
+
+	// E018: validate literal state names passed to FSM transition helpers (CanTransition<FSM>, Transition<FSM>, Next<FSM>)
+	for _, fd := range c.fsms {
+		if len(fd.States) == 0 {
+			continue
+		}
+		if name == "CanTransition"+fd.Name || name == "Transition"+fd.Name || name == "Next"+fd.Name {
+			valid := map[string]bool{}
+			for _, st := range fd.States {
+				valid[st] = true
+			}
+			for _, arg := range e.Args {
+				if lit, ok := arg.(*LitExpr); ok && (lit.Kind == TokString || lit.Kind == TokRawString) {
+					sv := strings.Trim(lit.Val, `"`+"`")
+					if !valid[sv] {
+						c.err("E018", lit.Span,
+							fmt.Sprintf("unknown state %q for FSM %q in call to %s()", sv, fd.Name, name),
+							fmt.Sprintf("valid states for %s: %s", fd.Name, strings.Join(fd.States, ", ")))
+					}
+				}
+			}
+		}
+	}
+
+	// E019: check argument count on local F calls (skip variadic functions)
+	if target, ok := c.funcs[name]; ok {
+		isVariadic := len(target.Params) > 0 && strings.HasPrefix(target.Params[len(target.Params)-1].Type, "...")
+		hasSpread := len(e.Args) > 0
+		if hasSpread {
+			if u, ok := e.Args[len(e.Args)-1].(*UnaryExpr); !ok || u.Op != TokEllipsis {
+				hasSpread = false
+			}
+		}
+		if !isVariadic && !hasSpread && len(e.Args) != len(target.Params) {
+			c.err("E019", e.Span,
+				fmt.Sprintf("wrong number of arguments in call to %s(): got %d, want %d", name, len(e.Args), len(target.Params)),
+				fmt.Sprintf("signature: F %s(%s)", target.Name, formatParams(target.Params)))
+		}
+		return
+	}
+
+	// E019: check argument count on generated STORE CRUD functions
+	for tName := range c.stores {
+		wantMin, wantMax := -1, -1
+		switch name {
+		case "Save" + tName, "Get" + tName, "Delete" + tName:
+			wantMin, wantMax = 1, 1
+		case "Save" + tName + "Tx", "Get" + tName + "Tx", "Delete" + tName + "Tx":
+			wantMin, wantMax = 2, 2
+		case "List" + tName, "Count" + tName:
+			// Variadic: ListT(whereAndArgs ...any)
+			wantMin, wantMax = 0, 999
+		case "List" + tName + "Tx", "Count" + tName + "Tx":
+			// Variadic: ListTTx(tx, whereAndArgs ...any)
+			wantMin, wantMax = 1, 999
+		}
+		if wantMin >= 0 && (len(e.Args) < wantMin || len(e.Args) > wantMax) {
+			wantStr := fmt.Sprintf("%d", wantMin)
+			if wantMin != wantMax {
+				wantStr = fmt.Sprintf("%d..%d", wantMin, wantMax)
+			}
+			c.err("E019", e.Span,
+				fmt.Sprintf("wrong number of arguments in STORE call %s(): got %d, want %s", name, len(e.Args), wantStr),
+				fmt.Sprintf("STORE %s generates %s with %s argument(s)", tName, name, wantStr))
+			return
+		}
+	}
+}
+
+func formatParams(ps []ParamDecl) string {
+	var out []string
+	for _, p := range ps {
+		out = append(out, p.Name+":"+p.Type)
+	}
+	return strings.Join(out, ", ")
 }
 
 func (c *checker) inferExprType(ex Expr, env map[string]string) string {

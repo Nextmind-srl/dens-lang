@@ -146,13 +146,23 @@ func (p *Parser) parseTopLevel(mod *Module) {
 			if fn := p.parseFuncDecl(); fn != nil {
 				mod.Funcs = append(mod.Funcs, fn)
 			}
-		case "TEST":
-			// Skip TEST block body or parse later
-			p.next()
-			for p.cur().Kind != TokLBrace && p.cur().Kind != TokEOF {
+		case "type":
+			// Register top-level raw Go `type Name ...` declarations so E017 recognizes them as valid types
+			start := p.next() // type
+			if p.cur().Kind == TokIdent {
+				mod.Types = append(mod.Types, &TypeDecl{Name: p.next().Lit, Span: start.Span})
+			}
+			for p.cur().Kind != TokNewline && p.cur().Kind != TokEOF {
+				if p.cur().Kind == TokLBrace {
+					p.skipBalanced(TokLBrace, TokRBrace)
+					break
+				}
 				p.next()
 			}
-			p.skipBalanced(TokLBrace, TokRBrace)
+		case "TEST":
+			if td := p.parseTestDecl(); td != nil {
+				mod.Tests = append(mod.Tests, td)
+			}
 		default:
 			p.skipToEOL()
 		}
@@ -512,6 +522,26 @@ func (p *Parser) parseStmt() Stmt {
 			return p.parseReturnStmt()
 		case "TX":
 			return p.parseTXStmt()
+		case "par", "spawn":
+			if p.peek(1).Kind == TokLBrace {
+				start := p.next()
+				return &BlockStmt{Kind: start.Lit, Stmts: p.parseBlockStmts(), Span: start.Span}
+			}
+		case "retry", "timeout":
+			if p.peek(1).Kind == TokLParen {
+				save := p.pos
+				start := p.next() // retry or timeout
+				p.next()          // (
+				arg := p.parseExpr(0)
+				if p.cur().Kind == TokRParen {
+					p.next()
+					if p.cur().Kind == TokLBrace {
+						return &BlockStmt{Kind: start.Lit, Arg: arg, Stmts: p.parseBlockStmts(), Span: start.Span}
+					}
+				}
+				// Not a block macro (e.g. normal function call `retry(3)`) -> rewind
+				p.pos = save
+			}
 		case "if", "for", "switch":
 			return p.parseControlBlock(t.Lit)
 		case "case":
@@ -613,6 +643,24 @@ func (p *Parser) parseReturnStmt() *ReturnStmt {
 		}
 	}
 	return &ReturnStmt{Value: first, Values: extras, Span: start.Span}
+}
+
+func (p *Parser) parseTestDecl() *TestDecl {
+	start := p.next() // TEST
+	name := ""
+	if p.cur().Kind == TokString || p.cur().Kind == TokRawString {
+		name = strings.Trim(p.next().Lit, `"`+"`")
+	} else if p.cur().Kind == TokIdent {
+		name = p.next().Lit
+	}
+	for p.cur().Kind != TokLBrace && p.cur().Kind != TokEOF {
+		p.next()
+	}
+	var body []Stmt
+	if p.cur().Kind == TokLBrace {
+		body = p.parseBlockStmts()
+	}
+	return &TestDecl{Name: name, Body: body, Span: start.Span}
 }
 
 func (p *Parser) parseTXStmt() *BlockStmt {
@@ -1198,7 +1246,9 @@ func (p *Parser) parsePipeline(src Expr) *PipeExpr {
 		if p.cur().Kind == TokLParen {
 			p.next()
 			for p.cur().Kind != TokRParen && p.cur().Kind != TokEOF {
-				if arg := p.parseExpr(0); arg != nil {
+				if st.Op == "sort" && p.cur().Kind == TokIdent && (p.cur().Lit == "desc" || p.cur().Lit == "asc") {
+					st.SortDesc = p.next().Lit == "desc"
+				} else if arg := p.parseExpr(0); arg != nil {
 					st.Args = append(st.Args, arg)
 				} else {
 					p.next()

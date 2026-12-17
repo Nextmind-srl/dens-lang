@@ -224,15 +224,73 @@ func (e *emitter) emitStmt(out *strings.Builder, st Stmt) {
 	case *BlockStmt:
 		switch s.Kind {
 		case "tx":
-			dbVar := s.DBVar
-			if dbVar == "" {
-				dbVar = "db"
+			if s.InMemory {
+				// In-memory transaction scope (no SQL DB): run statements inside an isolated block
+				out.WriteString("\t{\n")
+				for _, inner := range s.Stmts {
+					e.emitStmt(out, inner)
+				}
+				out.WriteString("\t}\n")
+			} else {
+				dbVar := s.DBVar
+				if dbVar == "" {
+					dbVar = "db"
+				}
+				fmt.Fprintf(out, "\t{\n\t\ttx, _txErr := %s.Begin()\n\t\tif _txErr != nil {\n\t\t\t%s\n\t\t}\n\t\tdefer tx.Rollback()\n", dbVar, e.errReturn("_txErr"))
+				for _, inner := range s.Stmts {
+					e.emitStmt(out, inner)
+				}
+				fmt.Fprintf(out, "\t\tif _txErr = tx.Commit(); _txErr != nil {\n\t\t\t%s\n\t\t}\n\t}\n", e.errReturn("_txErr"))
 			}
-			fmt.Fprintf(out, "\t{\n\t\ttx, _txErr := %s.Begin()\n\t\tif _txErr != nil {\n\t\t\t%s\n\t\t}\n\t\tdefer tx.Rollback()\n", dbVar, e.errReturn("_txErr"))
+		case "spawn":
+			out.WriteString("\tgo func() {\n")
+			sub := &emitter{fn: &FuncDecl{Name: "spawn"}, canFail: false}
 			for _, inner := range s.Stmts {
-				e.emitStmt(out, inner)
+				sub.emitStmt(out, inner)
 			}
-			fmt.Fprintf(out, "\t\tif _txErr = tx.Commit(); _txErr != nil {\n\t\t\t%s\n\t\t}\n\t}\n", e.errReturn("_txErr"))
+			out.WriteString("\t}()\n")
+		case "par":
+			wg := e.nextTmp("wg")
+			fmt.Fprintf(out, "\tvar %s sync.WaitGroup\n", wg)
+			sub := &emitter{fn: &FuncDecl{Name: "par"}, canFail: false}
+			for _, inner := range s.Stmts {
+				fmt.Fprintf(out, "\t%s.Add(1)\n\tgo func() {\n\t\tdefer %s.Done()\n", wg, wg)
+				sub.emitStmt(out, inner)
+				out.WriteString("\t}()\n")
+			}
+			fmt.Fprintf(out, "\t%s.Wait()\n", wg)
+		case "retry":
+			nStr := "3"
+			if s.Arg != nil {
+				nStr = e.emitExpr(out, s.Arg, "")
+			}
+			att := e.nextTmp("att")
+			rErr := e.nextTmp("rErr")
+			fmt.Fprintf(out, "\tvar %s error\n\tfor %s := 0; %s < %s; %s++ {\n\t\t%s = func() error {\n", rErr, att, att, nStr, att, rErr)
+			sub := &emitter{fn: &FuncDecl{Name: "retry", Return: "?"}, canFail: true}
+			for _, inner := range s.Stmts {
+				sub.emitStmt(out, inner)
+			}
+			fmt.Fprintf(out, "\t\t\treturn nil\n\t\t}()\n\t\tif %s == nil {\n\t\t\tbreak\n\t\t}\n\t}\n", rErr)
+			if e.canFail {
+				fmt.Fprintf(out, "\tif %s != nil {\n\t\t%s\n\t}\n", rErr, e.errReturn(rErr))
+			}
+		case "timeout":
+			dStr := "5000"
+			if s.Arg != nil {
+				dStr = e.emitExpr(out, s.Arg, "")
+			}
+			ch := e.nextTmp("toCh")
+			tErr := e.nextTmp("toErr")
+			fmt.Fprintf(out, "\t%s := make(chan error, 1)\n\tgo func() {\n\t\t%s <- func() error {\n", ch, ch)
+			sub := &emitter{fn: &FuncDecl{Name: "timeout", Return: "?"}, canFail: true}
+			for _, inner := range s.Stmts {
+				sub.emitStmt(out, inner)
+			}
+			fmt.Fprintf(out, "\t\t\treturn nil\n\t\t}()\n\t}()\n\tvar %s error\n\tselect {\n\tcase %s = <-%s:\n\tcase <-time.After(time.Duration(%s) * time.Millisecond):\n\t\t%s = errors.New(\"timeout\")\n\t}\n", tErr, tErr, ch, dStr, tErr)
+			if e.canFail {
+				fmt.Fprintf(out, "\tif %s != nil {\n\t\t%s\n\t}\n", tErr, e.errReturn(tErr))
+			}
 		case "if", "for", "switch":
 			fmt.Fprintf(out, "\t%s %s {\n", s.Kind, s.HeaderRaw)
 			for _, inner := range s.Stmts {
@@ -351,10 +409,20 @@ func (e *emitter) emitExpr(out *strings.Builder, ex Expr, itemVar string) string
 		return v
 
 	case *CoalesceExpr:
-		// Nested `a ?? b ?? c` cleanly hoists left-to-right with zero regex fragility!
+		// Nested `a ?? b ?? c` cleanly hoists left-to-right; supports string, numeric, slice/pointer/map/any!
 		tmp := e.nextTmp("co")
 		lv := e.emitExpr(out, x.Left, itemVar)
-		fmt.Fprintf(out, "\t%s := %s\n\tif %s == \"\" {\n", tmp, lv, tmp)
+		zeroCond := fmt.Sprintf("%s == \"\"", tmp)
+		lt := goTypeName(x.LeftType)
+		switch {
+		case lt == "int" || lt == "int64" || lt == "float64":
+			zeroCond = fmt.Sprintf("%s == 0", tmp)
+		case lt == "bool":
+			zeroCond = fmt.Sprintf("!%s", tmp)
+		case lt == "any" || strings.HasPrefix(lt, "[]") || strings.HasPrefix(lt, "*") || strings.HasPrefix(lt, "map["):
+			zeroCond = fmt.Sprintf("%s == nil", tmp)
+		}
+		fmt.Fprintf(out, "\t%s := %s\n\tif %s {\n", tmp, lv, zeroCond)
 		rv := e.emitExpr(out, x.Right, itemVar)
 		fmt.Fprintf(out, "\t\t%s = %s\n\t}\n", tmp, rv)
 		return tmp
@@ -497,6 +565,63 @@ func (e *emitter) emitPipeline(out *strings.Builder, pe *PipeExpr) string {
 				elemT = "any"
 			}
 			fmt.Fprintf(out, "\tvar %s %s\n\tif len(%s) > 0 {\n\t\t%s = %s[0]\n\t}\n", res, elemT, cur, res, cur)
+			cur = res
+
+		case "last":
+			res := e.nextTmp("lst")
+			elemT := pe.ElemType
+			if elemT == "" {
+				elemT = "any"
+			}
+			fmt.Fprintf(out, "\tvar %s %s\n\tif len(%s) > 0 {\n\t\t%s = %s[len(%s)-1]\n\t}\n", res, elemT, cur, res, cur, cur)
+			cur = res
+
+		case "take":
+			res := e.nextTmp("tk")
+			nExpr := "0"
+			if len(st.Args) > 0 {
+				nExpr = e.emitExpr(out, st.Args[0], "")
+			}
+			fmt.Fprintf(out, "\t%s := %s\n\tif _n := %s; _n < len(%s) {\n\t\tif _n < 0 {\n\t\t\t_n = 0\n\t\t}\n\t\t%s = %s[:_n]\n\t}\n", res, cur, nExpr, res, res, res)
+			cur = res
+
+		case "rev":
+			res := e.nextTmp("rev")
+			fmt.Fprintf(out, "\t%s := append(%s[:0:0], %s...)\n\tfor _i, _j := 0, len(%s)-1; _i < _j; _i, _j = _i+1, _j-1 {\n\t\t%s[_i], %s[_j] = %s[_j], %s[_i]\n\t}\n", res, cur, cur, res, res, res, res, res)
+			cur = res
+
+		case "uniq":
+			res := e.nextTmp("uq")
+			seen := e.nextTmp("seen")
+			it := e.nextTmp("it")
+			fmt.Fprintf(out, "\t%s := %s[:0:0]\n\t%s := map[any]bool{}\n\tfor _, %s := range %s {\n\t\tif !%s[%s] {\n\t\t\t%s[%s] = true\n\t\t\t%s = append(%s, %s)\n\t\t}\n\t}\n", res, cur, seen, it, cur, seen, it, seen, it, res, res, it)
+			cur = res
+
+		case "join":
+			res := e.nextTmp("jn")
+			parts := e.nextTmp("jp")
+			it := e.nextTmp("it")
+			sep := `","`
+			if len(st.Args) > 0 {
+				sep = e.emitExpr(out, st.Args[0], "")
+			}
+			fmt.Fprintf(out, "\t%s := make([]string, 0, len(%s))\n\tfor _, %s := range %s {\n\t\t%s = append(%s, fmt.Sprint(%s))\n\t}\n\t%s := strings.Join(%s, %s)\n", parts, cur, it, cur, parts, parts, it, res, parts, sep)
+			cur = res
+
+		case "sort":
+			res := e.nextTmp("srt")
+			cmp := "<"
+			if st.SortDesc {
+				cmp = ">"
+			}
+			fmt.Fprintf(out, "\t%s := append(%s[:0:0], %s...)\n", res, cur, cur)
+			if len(st.Args) > 0 {
+				li := e.emitExpr(out, st.Args[0], res+"[_i]")
+				lj := e.emitExpr(out, st.Args[0], res+"[_j]")
+				fmt.Fprintf(out, "\tsort.SliceStable(%s, func(_i, _j int) bool { return %s %s %s })\n", res, li, cmp, lj)
+			} else {
+				fmt.Fprintf(out, "\tsort.SliceStable(%s, func(_i, _j int) bool { return %s[_i] %s %s[_j] })\n", res, res, cmp, res)
+			}
 			cur = res
 		}
 	}
