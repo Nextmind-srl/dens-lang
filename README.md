@@ -4,7 +4,16 @@
 
 Dens transpiles to idiomatic, `gofmt`-formatted **Go** with no runtime library to install (the few helpers a program needs are emitted as plain Go in its own package), so every program is normal Go you can read, audit and build without Dens.
 
-> **Status:** **v0.9 RC (Public Preview)** — syntax frozen ([docs/DENS_SPEC_V1.md](docs/DENS_SPEC_V1.md)), 38 codegen tests and 15 Dens RealWorld implementations (2 hand-checked + 13 written by blind agents) passing 157/157. The transpiler is still regex/heuristic-based; replacing it with a recursive-descent parser + local type inference is the milestone for v1.0. We report unfavourable numbers alongside favourable ones.
+> **Status:** **v0.9.0-rc.8 (Public Preview)** — syntax frozen ([docs/DENS_SPEC_V1.md](docs/DENS_SPEC_V1.md)), 38 codegen tests and 15 Dens RealWorld implementations (2 hand-checked + 13 written by blind agents) passing 157/157. `main` still uses the regex/heuristic transpiler; the v1.0 replacement is already underway on the [`parser-v2`](https://github.com/Nextmind-srl/dens-lang/tree/parser-v2) branch (see below). We report unfavourable numbers alongside favourable ones.
+
+### In active development: new AST transpiler ([`parser-v2`](https://github.com/Nextmind-srl/dens-lang/tree/parser-v2) branch)
+
+To replace the regex/heuristic engine before v1.0, a new zero-regex parser and static checker is already live for preview on the **`parser-v2`** branch ([`internal/parser2/ROADMAP.md`](https://github.com/Nextmind-srl/dens-lang/blob/parser-v2/internal/parser2/ROADMAP.md)):
+
+- **Span-tracked lexer + Pratt expression parser + recursive-descent statements:** closes regex-class bugs by construction (nested `??`, pipelines inside function arguments and composite literals, `R` inside Go closures, hex literals, tuple returns, slice expressions).
+- **Nim-style pre-transpilation diagnostics (`dens check` / `dens build --v2`):** catches errors directly on the Dens AST (`file.dens:line:col`, source snippet, `^~~~` caret, and fix hint) before calling `go build` — e.g. `FAIL`/`!`/`TX` in non-error functions, unknown struct fields (`.complted` or `td.Titl` with `snake_case → PascalCase` mapping), unknown `STORE` types or `HTTP` handlers.
+- **Local type inference:** infers slice types for `xs += v` (`append` without regex heuristics) and real field types for `@(.field)` projections (e.g. `[]string` instead of `[]any`).
+- **Verified progress so far:** `0` false positives across all 6 examples, and **223/223 functions** across `todobackend`, `petstore`, `order_fulfillment`, `google_login`, `realworld` and `s3_server` already emit `gofmt`'d Go validated by `go/parser` in ~40 ms. Full macro wiring (`STORE`/`FSM`/`HTTP`/`par`/`retry`/`timeout`) and the v1.0 release battery are the next steps on that branch.
 
 ---
 
