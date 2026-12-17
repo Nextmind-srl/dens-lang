@@ -135,7 +135,7 @@ func (p *Parser) parseTopLevel(mod *Module) {
 				mod.Stores = append(mod.Stores, sd)
 			}
 		case "HTTP":
-			if rt := p.parseHTTPRoute(); rt != nil {
+			if rt := p.parseHTTPRoute(mod); rt != nil {
 				mod.Routes = append(mod.Routes, rt)
 			}
 		case "VAR":
@@ -275,11 +275,17 @@ var validHTTPMethods = map[string]bool{
 	"GET": true, "POST": true, "PUT": true, "DELETE": true, "PATCH": true, "HEAD": true, "OPTIONS": true,
 }
 
-func (p *Parser) parseHTTPRoute() *HTTPRoute {
+func (p *Parser) parseHTTPRoute(mod *Module) *HTTPRoute {
 	p.next() // HTTP
 	// Module-wide HTTP defaults: `HTTP * [lock]`
 	if p.cur().Kind == TokStar {
-		p.skipToEOL()
+		p.next()
+		for p.cur().Kind != TokNewline && p.cur().Kind != TokEOF {
+			if p.cur().Kind == TokIdent && p.cur().Lit == "lock" {
+				mod.DefaultHTTPLock = true
+			}
+			p.next()
+		}
 		return nil
 	}
 	mTok := p.cur()
@@ -309,8 +315,14 @@ func (p *Parser) parseHTTPRoute() *HTTPRoute {
 		return nil
 	}
 	hTok := p.next()
-	p.skipToEOL()
-	return &HTTPRoute{Method: mTok.Lit, Path: pathBuf.String(), Handler: hTok.Lit, Span: hTok.Span}
+	locked := false
+	for p.cur().Kind != TokNewline && p.cur().Kind != TokEOF {
+		if p.cur().Kind == TokIdent && p.cur().Lit == "lock" {
+			locked = true
+		}
+		p.next()
+	}
+	return &HTTPRoute{Method: mTok.Lit, Path: pathBuf.String(), Handler: hTok.Lit, Locked: locked, Span: hTok.Span}
 }
 
 func (p *Parser) parseVarDecl() *VarDecl {

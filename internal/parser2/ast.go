@@ -2,14 +2,16 @@ package parser2
 
 // Module represents one or more parsed .dens files belonging to the same Dens module.
 type Module struct {
-	Name    string
-	Types   []*TypeDecl
-	FSMs    []*FSMDecl
-	Stores  []*StoreDecl
-	Routes  []*HTTPRoute
-	Vars    []*VarDecl
-	Funcs   []*FuncDecl
-	Sources map[string][]string // file -> source lines for Nim-style snippets
+	Name            string
+	DefaultHTTPLock bool // true when `HTTP * [lock]` is declared
+	AllowRaces      bool // true when `--allow-races` downgrades E016 data-race errors to warnings
+	Types           []*TypeDecl
+	FSMs            []*FSMDecl
+	Stores          []*StoreDecl
+	Routes          []*HTTPRoute
+	Vars            []*VarDecl
+	Funcs           []*FuncDecl
+	Sources         map[string][]string // file -> source lines for Nim-style snippets
 }
 
 type FieldDecl struct {
@@ -42,6 +44,7 @@ type HTTPRoute struct {
 	Method  string
 	Path    string
 	Handler string
+	Locked  bool // true when `[lock]` is present on the route
 	Span    Span
 }
 

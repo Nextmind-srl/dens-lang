@@ -73,21 +73,33 @@ func main() {
 	switch cmd {
 	case "check":
 		if len(args) < 1 {
-			fatal("Uso: dens check <file_or_dir>")
+			fatal("Uso: dens check <file_or_dir> [--allow-races]")
 		}
-		mod, diags, nFiles, err := checkPathV2(args[0])
+		allowRaces := false
+		for _, a := range args[1:] {
+			if a == "--allow-races" {
+				allowRaces = true
+			}
+		}
+		mod, diags, nFiles, err := checkPathV2(args[0], allowRaces)
 		if err != nil {
 			fatal(err.Error())
 		}
-		if len(diags) > 0 {
-			for _, d := range diags {
-				fmt.Fprint(os.Stderr, d.Format())
+		errCount, warnCount := 0, 0
+		for _, d := range diags {
+			fmt.Fprint(os.Stderr, d.Format())
+			if d.Level == "warning" {
+				warnCount++
+			} else {
+				errCount++
 			}
-			fmt.Fprintf(os.Stderr, "\nFound %d error(s) before Go transpilation.\n", len(diags))
+		}
+		if errCount > 0 {
+			fmt.Fprintf(os.Stderr, "\nFound %d error(s), %d warning(s) before Go transpilation.\n", errCount, warnCount)
 			os.Exit(1)
 		}
-		fmt.Printf("✅ %s: parser v2 OK (%d file, %d tipi, %d store, %d route, %d funzioni — 0 errori)\n",
-			filepath.Base(args[0]), nFiles, len(mod.Types), len(mod.Stores), len(mod.Routes), len(mod.Funcs))
+		fmt.Printf("✅ %s: parser v2 OK (%d file, %d tipi, %d store, %d route, %d funzioni — 0 errori, %d warning)\n",
+			filepath.Base(args[0]), nFiles, len(mod.Types), len(mod.Stores), len(mod.Routes), len(mod.Funcs), warnCount)
 	case "emit":
 		if len(args) < 1 {
 			fatal("Uso: dens emit <file.dens>")
@@ -96,28 +108,35 @@ func main() {
 		fmt.Print(out.GoSource)
 	case "build", "test":
 		if len(args) < 1 {
-			fatal("Uso: dens " + cmd + " <file.dens> [-o <output_binary>] [--v2]")
+			fatal("Uso: dens " + cmd + " <file.dens> [-o <output_binary>] [--v2] [--allow-races]")
 		}
 		outBin := ""
 		useV2 := os.Getenv("DENS_PARSER_V2") == "1"
+		allowRaces := false
 		for i := 1; i < len(args); i++ {
 			if args[i] == "-o" && i+1 < len(args) {
 				outBin = args[i+1]
 				i++
 			} else if args[i] == "--v2" {
 				useV2 = true
+			} else if args[i] == "--allow-races" {
+				allowRaces = true
 			}
 		}
 		if useV2 {
-			_, diags, _, err := checkPathV2(args[0])
+			_, diags, _, err := checkPathV2(args[0], allowRaces)
 			if err != nil {
 				fatal(err.Error())
 			}
-			if len(diags) > 0 {
-				for _, d := range diags {
-					fmt.Fprint(os.Stderr, d.Format())
+			errCount := 0
+			for _, d := range diags {
+				fmt.Fprint(os.Stderr, d.Format())
+				if d.Level != "warning" {
+					errCount++
 				}
-				fmt.Fprintf(os.Stderr, "\nFound %d error(s) before Go transpilation.\n", len(diags))
+			}
+			if errCount > 0 {
+				fmt.Fprintf(os.Stderr, "\nFound %d error(s) before Go transpilation.\n", errCount)
 				os.Exit(1)
 			}
 		}
@@ -607,7 +626,7 @@ func runBench(dir string) error {
 	return nil
 }
 
-func checkPathV2(target string) (*parser2.Module, []parser2.Diagnostic, int, error) {
+func checkPathV2(target string, allowRaces bool) (*parser2.Module, []parser2.Diagnostic, int, error) {
 	info, err := os.Stat(target)
 	if err != nil {
 		return nil, nil, 0, err
@@ -627,7 +646,7 @@ func checkPathV2(target string) (*parser2.Module, []parser2.Diagnostic, int, err
 	} else {
 		files = []string{target}
 	}
-	mod := &parser2.Module{}
+	mod := &parser2.Module{AllowRaces: allowRaces}
 	var allDiags []parser2.Diagnostic
 	for _, f := range files {
 		raw, err := os.ReadFile(f)

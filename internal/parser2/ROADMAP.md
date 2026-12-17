@@ -22,6 +22,7 @@ Goal: replace the regex/heuristic body transpiler with a recursive-descent + Pra
   - `E006` / `E007` / `E008` / `E009`: invalid HTTP method, invalid `FAIL` status/message, unclosed `(`, unknown pipeline stage.
   - `E014`: `TX` in a non-`?T` function or referencing an undeclared DB variable.
   - `E015`: direct struct field typo `x.Foo` on any variable with an inferred `T` type (handles `snake_case → PascalCase`, e.g. `user_id → UserId`).
+  - `E016`: **compile-time data-race guard (blocking by default; `--allow-races` downgrades to warning)** — catches HTTP handlers without `[lock]` (or explicit `sync.Mutex` `Lock()`) that mutate a module-level `VAR` (`=`, `+=`, `map[k] = ...`, `delete(...)`).
   - Annotates `AssignStmt.IsSliceAppend` (from inferred `[]T` LHS) and `PipeStage.ProjType` (from `T`'s real field type, e.g. `@(.title)` → `[]string`).
 - **AST-Driven Go Expression/Statement Emitter (`emit_expr.go`):** emits `gofmt`-formatted Go directly from the typed AST without regexes.
 - **CLI Integration (`cmd/dens/main.go`):**

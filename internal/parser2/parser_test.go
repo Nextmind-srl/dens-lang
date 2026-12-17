@@ -361,3 +361,60 @@ F matchRules(w:s, extra:...string)->s {
 		t.Errorf("unexpected emitted Go:\n%s", emitted)
 	}
 }
+
+func TestDataRaceErrorE016AndAllowRacesOptOut(t *testing.T) {
+	// 1. Default strict mode: unguarded module VAR mutation in HTTP handler -> blocking error[E016]
+	unsafeSrc := `M main
+VAR hits:i = 0
+VAR cache:map[string]string = map[string]string{}
+HTTP POST /hit incHits
+HTTP POST /safe safeInc [lock]
+
+F incHits(ctx:ReqCtx)->?any {
+	hits += 1
+	cache["last"] = ctx.Path
+	R hits
+}
+
+F safeInc(ctx:ReqCtx)->?any {
+	hits += 1
+	R hits
+}
+`
+	m1 := &Module{}
+	d1 := ParseFile("race.dens", unsafeSrc, m1)
+	d1 = append(d1, Check(m1)...)
+	e016 := 0
+	for _, d := range d1 {
+		t.Log("\n" + d.Format())
+		if d.Code == "E016" && d.Level == "error" {
+			e016++
+		}
+	}
+	if e016 != 2 {
+		t.Fatalf("expected 2 blocking E016 errors on incHits (and 0 on safeInc [lock]), got %d", e016)
+	}
+
+	// 2. With --allow-races (AllowRaces=true): downgraded to warning[E016]
+	mWarn := &Module{AllowRaces: true}
+	dWarn := ParseFile("race.dens", unsafeSrc, mWarn)
+	dWarn = append(dWarn, Check(mWarn)...)
+	wCount := 0
+	for _, d := range dWarn {
+		if d.Code == "E016" && d.Level == "warning" {
+			wCount++
+		}
+	}
+	if wCount != 2 {
+		t.Fatalf("expected 2 E016 warnings with AllowRaces=true, got %d", wCount)
+	}
+
+	// 3. Module-wide `HTTP * [lock]` satisfies the check with 0 diagnostics
+	safeSrc := "HTTP * [lock]\n" + unsafeSrc
+	m2 := &Module{}
+	d2 := ParseFile("safe.dens", safeSrc, m2)
+	d2 = append(d2, Check(m2)...)
+	if len(d2) != 0 {
+		t.Fatalf("expected 0 diagnostics with HTTP * [lock], got %v", d2)
+	}
+}

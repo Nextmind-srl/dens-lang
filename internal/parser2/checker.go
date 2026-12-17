@@ -41,6 +41,7 @@ func Check(mod *Module) []Diagnostic {
 	for _, fn := range mod.Funcs {
 		c.checkFunc(fn)
 	}
+	c.checkHTTPDataRaces()
 	return c.diags
 }
 
@@ -51,6 +52,139 @@ type checker struct {
 	stores map[string]*StoreDecl
 	vars   map[string]string
 	diags  []Diagnostic
+}
+
+func (c *checker) warn(code string, sp Span, msg, hint string) {
+	srcLine := ""
+	if lines, ok := c.mod.Sources[sp.File]; ok && sp.Line >= 1 && sp.Line <= len(lines) {
+		srcLine = lines[sp.Line-1]
+	}
+	c.diags = append(c.diags, Diagnostic{
+		Code:    code,
+		Level:   "warning",
+		Span:    sp,
+		Message: msg,
+		Hint:    hint,
+		SrcLine: srcLine,
+	})
+}
+
+func (c *checker) raceDiag(sp Span, msg, hint string) {
+	if c.mod.AllowRaces {
+		c.warn("E016", sp, msg, hint)
+	} else {
+		c.err("E016", sp, msg, hint)
+	}
+}
+
+// checkHTTPDataRaces emits E016 (compile error by default; warning with --allow-races) when an HTTP handler
+// without [lock] (and without an explicit Lock() call) mutates a module-level VAR.
+func (c *checker) checkHTTPDataRaces() {
+	if c.mod.DefaultHTTPLock || len(c.vars) == 0 {
+		return
+	}
+	checked := map[string]bool{}
+	for _, rt := range c.mod.Routes {
+		if rt.Locked || checked[rt.Handler] {
+			continue
+		}
+		fn, ok := c.funcs[rt.Handler]
+		if !ok {
+			continue
+		}
+		checked[rt.Handler] = true
+		if stmtsUseExplicitLock(fn.Body) {
+			continue
+		}
+		// Locals declared in params shadow module VARs
+		shadow := map[string]bool{}
+		for _, p := range fn.Params {
+			shadow[p.Name] = true
+		}
+		c.scanVarMutations(rt, fn.Body, shadow)
+	}
+}
+
+func stmtsUseExplicitLock(stmts []Stmt) bool {
+	for _, st := range stmts {
+		switch s := st.(type) {
+		case *ExprStmt:
+			if exprUsesExplicitLock(s.Expr) {
+				return true
+			}
+		case *BlockStmt:
+			if stmtsUseExplicitLock(s.Stmts) || stmtsUseExplicitLock(s.ElseStmts) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func exprUsesExplicitLock(ex Expr) bool {
+	if ce, ok := ex.(*CallExpr); ok {
+		if fe, ok := ce.Fun.(*FieldExpr); ok && (fe.Field == "Lock" || fe.Field == "RLock") {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *checker) scanVarMutations(rt *HTTPRoute, stmts []Stmt, shadow map[string]bool) {
+	for _, st := range stmts {
+		switch s := st.(type) {
+		case *AssignStmt:
+			if s.Op == TokDefine {
+				for _, l := range s.Left {
+					if id, ok := l.(*IdentExpr); ok {
+						shadow[id.Name] = true
+					}
+				}
+				continue
+			}
+			for _, l := range s.Left {
+				root := rootIdentName(l)
+				if root != "" && !shadow[root] {
+					if _, isModVar := c.vars[root]; isModVar {
+						c.raceDiag(l.GetSpan(),
+							fmt.Sprintf("possible data race: HTTP handler %q (%s %s) mutates module VAR %q without [lock]", rt.Handler, rt.Method, rt.Path, root),
+							fmt.Sprintf("add `[lock]` to `HTTP %s %s %s [lock]` (or `HTTP * [lock]`), guard `%s` with a sync.Mutex, or pass `--allow-races` to downgrade to a warning", rt.Method, rt.Path, rt.Handler, root))
+					}
+				}
+			}
+		case *ExprStmt:
+			// Detect `delete(modVar, key)`
+			if ce, ok := s.Expr.(*CallExpr); ok {
+				if id, ok := ce.Fun.(*IdentExpr); ok && id.Name == "delete" && len(ce.Args) >= 1 {
+					root := rootIdentName(ce.Args[0])
+					if root != "" && !shadow[root] {
+						if _, isModVar := c.vars[root]; isModVar {
+							c.raceDiag(ce.Args[0].GetSpan(),
+								fmt.Sprintf("possible data race: HTTP handler %q (%s %s) mutates module VAR %q via delete() without [lock]", rt.Handler, rt.Method, rt.Path, root),
+								fmt.Sprintf("add `[lock]` to `HTTP %s %s %s [lock]` (or `HTTP * [lock]`), guard `%s` with a sync.Mutex, or pass `--allow-races` to downgrade to a warning", rt.Method, rt.Path, rt.Handler, root))
+						}
+					}
+				}
+			}
+		case *BlockStmt:
+			c.scanVarMutations(rt, s.Stmts, shadow)
+			c.scanVarMutations(rt, s.ElseStmts, shadow)
+		}
+	}
+}
+
+func rootIdentName(ex Expr) string {
+	switch e := ex.(type) {
+	case *IdentExpr:
+		return e.Name
+	case *IndexExpr:
+		return rootIdentName(e.X)
+	case *FieldExpr:
+		if e.X != nil {
+			return rootIdentName(e.X)
+		}
+	}
+	return ""
 }
 
 func (c *checker) err(code string, sp Span, msg, hint string) {
