@@ -96,6 +96,8 @@ Breakdown of the **223 / 223** real functions emitted from AST and validated by 
 ## 4. Planned Design Idea for v1.0 / v1.1 (To Review Before Implementation)
 
 ### Quantized / Indexed Cross-Package Graph Slicing (`dens context`)
+Full design proposal with pros, cons, alternatives, and open review questions: [`docs/DESIGN_QUANTIZED_CONTEXT.md`](../../docs/DESIGN_QUANTIZED_CONTEXT.md).
+
 Prompted by community feedback on how `dens context` stops at package boundaries and avoids pulling too much of the program into an agent's context:
 
 1. **Incremental Node Index (`.dens_index.json`):** workspace-level index keyed by `package.Symbol` with per-file SHA256 hashes (re-parses only modified `.dens` files, sub-5ms queries), storing kind, signature, estimated token count, outgoing `calls` (including across local packages), and reverse `called_by`.
