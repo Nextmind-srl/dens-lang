@@ -106,10 +106,11 @@ func zeroVal(ret string) string {
 	case "any":
 		return "nil"
 	default:
-		if strings.HasPrefix(t, "[]") || strings.HasPrefix(t, "*") || strings.HasPrefix(t, "map") {
+		gt := goTypeName(t)
+		if strings.HasPrefix(gt, "[]") || strings.HasPrefix(gt, "*") || strings.HasPrefix(gt, "map") {
 			return "nil"
 		}
-		return t + "{}"
+		return gt + "{}"
 	}
 }
 
@@ -130,7 +131,9 @@ func (e *emitter) emitStmt(out *strings.Builder, st Stmt) {
 		}
 		errExpr := fmt.Sprintf("errors.New(%s)", msgStr)
 		if s.Status > 0 {
-			errExpr = fmt.Sprintf("_httpErr(%d, %s)", s.Status, msgStr)
+			errExpr = fmt.Sprintf("HTTPError{Code: %d, Msg: %s}", s.Status, msgStr)
+		} else if strings.HasPrefix(msgStr, "HTTPErr(") || strings.HasPrefix(msgStr, "HTTPError{") || strings.HasPrefix(msgStr, "fmt.Errorf(") || strings.HasPrefix(msgStr, "errors.New(") {
+			errExpr = msgStr
 		}
 		fmt.Fprintf(out, "\tif %s {\n\t\t%s\n\t}\n", condStr, e.errReturn(errExpr))
 
@@ -151,10 +154,14 @@ func (e *emitter) emitStmt(out *strings.Builder, st Stmt) {
 				retLine = "return " + valStr
 			}
 		} else if e.canFail {
-			if valStr == "" {
-				valStr = zeroVal(e.fn.Return)
+			if s.IsDirectErrReturn || len(s.Values) > 0 {
+				retLine = "return " + valStr
+			} else {
+				if valStr == "" {
+					valStr = zeroVal(e.fn.Return)
+				}
+				retLine = fmt.Sprintf("return %s, nil", valStr)
 			}
-			retLine = fmt.Sprintf("return %s, nil", valStr)
 		} else if valStr != "" {
 			retLine = "return " + valStr
 		}
@@ -166,6 +173,24 @@ func (e *emitter) emitStmt(out *strings.Builder, st Stmt) {
 		}
 
 	case *AssignStmt:
+		// Conditional update without wildcard: `x = ? cond => val` -> `if cond { x = val }` (no `any` temp var!)
+		if s.Op == TokEq && len(s.Left) == 1 && len(s.Right) == 1 {
+			if me, ok := s.Right[0].(*MatchExpr); ok && len(me.Arms) > 0 && me.Arms[len(me.Arms)-1].Cond != nil {
+				lhs := e.emitExpr(out, s.Left[0], "")
+				for i, arm := range me.Arms {
+					cond := e.emitExpr(out, arm.Cond, "")
+					if i == 0 {
+						fmt.Fprintf(out, "\tif %s {\n", cond)
+					} else {
+						fmt.Fprintf(out, "\t} else if %s {\n", cond)
+					}
+					v := e.emitExpr(out, arm.Val, "")
+					fmt.Fprintf(out, "\t\t%s = %s\n", lhs, v)
+				}
+				out.WriteString("\t}\n")
+				return
+			}
+		}
 		// AST-driven slice append: `xs += v` or `xs += ...ys` (no regex heuristic!)
 		if s.Op == TokPlusEq && s.IsSliceAppend && len(s.Left) == 1 && len(s.Right) == 1 {
 			lhs := e.emitExpr(out, s.Left[0], "")
@@ -242,6 +267,13 @@ func (e *emitter) emitStmt(out *strings.Builder, st Stmt) {
 			fmt.Fprintf(out, "\tcase %s:\n", strings.Join(es, ", "))
 		}
 
+	case *IncDecStmt:
+		op := "++"
+		if s.Op == TokMinusMin {
+			op = "--"
+		}
+		fmt.Fprintf(out, "\t%s%s\n", e.emitExpr(out, s.X, ""), op)
+
 	case *ExprStmt:
 		if b, ok := s.Expr.(*BangExpr); ok {
 			// Statement-level `call()!`: discard value cleanly if any, propagate error
@@ -252,7 +284,11 @@ func (e *emitter) emitStmt(out *strings.Builder, st Stmt) {
 		}
 		ex := e.emitExpr(out, s.Expr, "")
 		if ex != "" {
-			fmt.Fprintf(out, "\t%s\n", ex)
+			if s.Prefix != "" {
+				fmt.Fprintf(out, "\t%s %s\n", s.Prefix, ex)
+			} else {
+				fmt.Fprintf(out, "\t%s\n", ex)
+			}
 		}
 	}
 }
@@ -376,6 +412,9 @@ func (e *emitter) emitExpr(out *strings.Builder, ex Expr, itemVar string) string
 		fb.WriteString("}")
 		return fb.String()
 
+	case *TypeAssertExpr:
+		return fmt.Sprintf("%s.%s", e.emitExpr(out, x.X, itemVar), x.TypeText)
+
 	case *PipeExpr:
 		return e.emitPipeline(out, x)
 	}
@@ -399,14 +438,14 @@ func (e *emitter) emitPipeline(out *strings.Builder, pe *PipeExpr) string {
 			cur = res
 
 		case "@":
-			// Map: `xs | @(expr)` using real inferred projected type (e.g. string, int, bool, Todo)
+			// Map: `xs | @(expr)` using real inferred projected type (non-nil empty slice so JSON marshals as [] not null!)
 			res := e.nextTmp("mp")
 			it := e.nextTmp("it")
 			pt := goTypeName(st.ProjType)
 			if pt == "" {
 				pt = "any"
 			}
-			fmt.Fprintf(out, "\tvar %s []%s\n\tfor _, %s := range %s {\n", res, pt, it, cur)
+			fmt.Fprintf(out, "\t%s := []%s{}\n\tfor _, %s := range %s {\n", res, pt, it, cur)
 			proj := it
 			if len(st.Args) > 0 {
 				proj = e.emitExpr(out, st.Args[0], it)

@@ -84,10 +84,11 @@ type FailStmt struct {
 }
 
 type ReturnStmt struct {
-	Cond   Expr   // non-nil for `R cond => val`
-	Value  Expr   // primary return value (may be nil for bare `R`)
-	Values []Expr // extra tuple return values for `R a, b`
-	Span   Span
+	Cond              Expr   // non-nil for `R cond => val`
+	Value             Expr   // primary return value (may be nil for bare `R`)
+	Values            []Expr // extra tuple return values for `R a, b`
+	IsDirectErrReturn bool   // true when Value is a call to a `?T` function whose (T, error) is returned directly
+	Span              Span
 }
 
 type AssignStmt struct {
@@ -109,8 +110,9 @@ type BlockStmt struct {
 }
 
 type ExprStmt struct {
-	Expr Expr
-	Span Span
+	Prefix string // "", "defer", or "go"
+	Expr   Expr
+	Span   Span
 }
 
 type RawStmt struct {
@@ -124,6 +126,12 @@ type CaseStmt struct {
 	Span      Span
 }
 
+type IncDecStmt struct {
+	X    Expr
+	Op   TokKind // TokPlusPlus or TokMinusMin
+	Span Span
+}
+
 func (*FailStmt) stmtNode()   {}
 func (*ReturnStmt) stmtNode() {}
 func (*AssignStmt) stmtNode() {}
@@ -131,6 +139,7 @@ func (*BlockStmt) stmtNode()  {}
 func (*ExprStmt) stmtNode()   {}
 func (*RawStmt) stmtNode()    {}
 func (*CaseStmt) stmtNode()   {}
+func (*IncDecStmt) stmtNode() {}
 
 func (s *FailStmt) GetSpan() Span   { return s.Span }
 func (s *ReturnStmt) GetSpan() Span { return s.Span }
@@ -139,6 +148,7 @@ func (s *BlockStmt) GetSpan() Span  { return s.Span }
 func (s *ExprStmt) GetSpan() Span   { return s.Span }
 func (s *RawStmt) GetSpan() Span    { return s.Span }
 func (s *CaseStmt) GetSpan() Span   { return s.Span }
+func (s *IncDecStmt) GetSpan() Span { return s.Span }
 
 // --- Expressions ---
 
@@ -268,25 +278,33 @@ type FuncLitExpr struct {
 	Span Span
 }
 
-func (*CompLitExpr) exprNode() {}
-func (*PipeExpr) exprNode()    {}
-func (*MatchExpr) exprNode()   {}
-func (*CatchExpr) exprNode()   {}
-func (*LambdaExpr) exprNode()  {}
-func (*FuncLitExpr) exprNode() {}
+type TypeAssertExpr struct {
+	X        Expr
+	TypeText string // e.g. "(string)" or "([]any)"
+	Span     Span
+}
 
-func (e *IdentExpr) GetSpan() Span    { return e.Span }
-func (e *LitExpr) GetSpan() Span      { return e.Span }
-func (e *UnaryExpr) GetSpan() Span    { return e.Span }
-func (e *BinaryExpr) GetSpan() Span   { return e.Span }
-func (e *CoalesceExpr) GetSpan() Span { return e.Span }
-func (e *BangExpr) GetSpan() Span     { return e.Span }
-func (e *FieldExpr) GetSpan() Span    { return e.Span }
-func (e *CallExpr) GetSpan() Span     { return e.Span }
-func (e *IndexExpr) GetSpan() Span    { return e.Span }
-func (e *CompLitExpr) GetSpan() Span  { return e.Span }
-func (e *PipeExpr) GetSpan() Span     { return e.Span }
-func (e *MatchExpr) GetSpan() Span    { return e.Span }
-func (e *CatchExpr) GetSpan() Span    { return e.Span }
-func (e *LambdaExpr) GetSpan() Span   { return e.Span }
-func (e *FuncLitExpr) GetSpan() Span  { return e.Span }
+func (*CompLitExpr) exprNode()    {}
+func (*PipeExpr) exprNode()       {}
+func (*MatchExpr) exprNode()      {}
+func (*CatchExpr) exprNode()      {}
+func (*LambdaExpr) exprNode()     {}
+func (*FuncLitExpr) exprNode()    {}
+func (*TypeAssertExpr) exprNode() {}
+
+func (e *IdentExpr) GetSpan() Span      { return e.Span }
+func (e *LitExpr) GetSpan() Span        { return e.Span }
+func (e *UnaryExpr) GetSpan() Span      { return e.Span }
+func (e *BinaryExpr) GetSpan() Span     { return e.Span }
+func (e *CoalesceExpr) GetSpan() Span   { return e.Span }
+func (e *BangExpr) GetSpan() Span       { return e.Span }
+func (e *FieldExpr) GetSpan() Span      { return e.Span }
+func (e *CallExpr) GetSpan() Span       { return e.Span }
+func (e *IndexExpr) GetSpan() Span      { return e.Span }
+func (e *CompLitExpr) GetSpan() Span    { return e.Span }
+func (e *PipeExpr) GetSpan() Span       { return e.Span }
+func (e *MatchExpr) GetSpan() Span      { return e.Span }
+func (e *CatchExpr) GetSpan() Span      { return e.Span }
+func (e *LambdaExpr) GetSpan() Span     { return e.Span }
+func (e *FuncLitExpr) GetSpan() Span    { return e.Span }
+func (e *TypeAssertExpr) GetSpan() Span { return e.Span }

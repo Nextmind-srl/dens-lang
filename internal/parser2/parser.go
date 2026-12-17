@@ -384,8 +384,8 @@ func (p *Parser) readTypeExpr() string {
 				p.next()
 			}
 		case TokLBrace:
-			// Dens map shorthand {s:any} — ONLY if inside type (not function body `{`)
-			if b.Len() == 0 && p.peek(1).Kind == TokIdent && p.peek(2).Kind == TokColon {
+			// Dens map shorthand `{s:any}` or `?{s:any}` — ONLY if inside type (not function body `{`)
+			if (b.Len() == 0 || b.String() == "?") && p.peek(1).Kind == TokIdent && p.peek(2).Kind == TokColon {
 				b.WriteString("{")
 				p.next()
 				for p.cur().Kind != TokRBrace && p.cur().Kind != TokEOF {
@@ -403,11 +403,14 @@ func (p *Parser) readTypeExpr() string {
 		}
 		// Stop if next token is not part of a compound type
 		nxt := p.cur()
-		if nxt.Kind == TokComma || nxt.Kind == TokRParen || nxt.Kind == TokEq || nxt.Kind == TokLBrace || nxt.Kind == TokNewline || nxt.Kind == TokEOF {
+		if nxt.Kind == TokComma || nxt.Kind == TokRParen || nxt.Kind == TokEq || nxt.Kind == TokNewline || nxt.Kind == TokEOF {
 			return b.String()
 		}
-		// Stop before validation `[...]` on a field decl (when type already has an ident)
-		if nxt.Kind == TokLBrack && b.Len() > 0 && !strings.HasSuffix(b.String(), "map") {
+		if nxt.Kind == TokLBrace && !(b.String() == "?" && p.peek(1).Kind == TokIdent && p.peek(2).Kind == TokColon) {
+			return b.String()
+		}
+		// Stop before validation `[...]` on a field decl (when type already has an ident, not `?`, `*`, `...`, `map`)
+		if nxt.Kind == TokLBrack && b.Len() > 0 && b.String() != "?" && b.String() != "*" && b.String() != "..." && !strings.HasSuffix(b.String(), "map") {
 			return b.String()
 		}
 	}
@@ -521,10 +524,9 @@ func (p *Parser) parseStmt() Stmt {
 			p.next()
 			ex := p.parseExpr(0)
 			p.skipToEOL()
-			return &ExprStmt{Expr: ex, Span: t.Span}
+			return &ExprStmt{Prefix: t.Lit, Expr: ex, Span: t.Span}
 		case "var":
-			p.skipToEOL()
-			return nil
+			return p.parseRawGoStmt()
 		}
 	}
 	if t.Kind == TokLBrace {
@@ -555,7 +557,8 @@ func (p *Parser) parseStmt() Stmt {
 		}
 		return &AssignStmt{Op: opTok.Kind, Left: lhs, Right: rhs, Span: opTok.Span}
 	case TokPlusPlus, TokMinusMin:
-		p.next()
+		opTok := p.next()
+		return &IncDecStmt{X: first, Op: opTok.Kind, Span: opTok.Span}
 	}
 	return &ExprStmt{Expr: first, Span: first.GetSpan()}
 }
@@ -785,7 +788,9 @@ func (p *Parser) parseExpr(minPrec int) Expr {
 			}
 			// Type assertion `x.(Type)`
 			if p.cur().Kind == TokLParen {
-				p.skipBalanced(TokLParen, TokRParen)
+				sp := p.cur().Span
+				tt := p.readBalancedRaw(TokLParen, TokRParen)
+				left = &TypeAssertExpr{X: left, TypeText: tt, Span: sp}
 				continue
 			}
 		case TokLParen:
@@ -1011,6 +1016,22 @@ func (p *Parser) readBalancedRaw(openK, closeK TokKind) string {
 
 func (p *Parser) parseRawGoStmt() *RawStmt {
 	start := p.cur()
+	// Special-case `var name densType` so Dens shorthand types like `[]s`, `i`, `b` become valid Go
+	if start.Lit == "var" && p.peek(1).Kind == TokIdent && p.peek(2).Kind != TokEq && p.peek(2).Kind != TokComma {
+		p.next() // var
+		name := p.next().Lit
+		tExpr := p.readTypeExpr()
+		rest := ""
+		if p.cur().Kind == TokEq {
+			var rb strings.Builder
+			for p.cur().Kind != TokNewline && p.cur().Kind != TokEOF {
+				rb.WriteByte(' ')
+				rb.WriteString(p.next().Lit)
+			}
+			rest = rb.String()
+		}
+		return &RawStmt{Code: fmt.Sprintf("var %s %s%s", name, goTypeName(tExpr), rest), Span: start.Span}
+	}
 	var b strings.Builder
 	for p.cur().Kind != TokNewline && p.cur().Kind != TokEOF {
 		if p.cur().Kind == TokLBrace {

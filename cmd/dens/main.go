@@ -46,10 +46,10 @@ func usage() {
 Universal Pure Go (%s/%s · Zero CGo)
 
 Comandi:
-  dens check   <file_or_dir>                Analisi statica pre-transpilazione (parser v2, diagnostica stile Nim)
-  dens emit    <file_or_dir>                Stampa il codice Go idiomatico (gofmt) generato
-  dens build   <file_or_dir> [-o <bin>] [--v2] Transpila (singolo file o cartella multi-file), go test e go build
-  dens test    <file_or_dir> [--v2]         Transpila ed esegue i test inline (go test -v)
+  dens check   <file_or_dir> [--allow-races] Analisi statica pre-transpilazione (parser v2, diagnostica stile Nim + E016 data-race)
+  dens emit    <file_or_dir> [--v2] [--clean] Stampa il codice Go idiomatico (gofmt) generato (--clean/--v2: senza commenti //line)
+  dens build   <file_or_dir> [-o <bin>] [--v2] [--allow-races] Transpila (singolo file o cartella multi-file), go test e go build
+  dens test    <file_or_dir> [--v2] [--allow-races] Transpila ed esegue i test inline (go test -v)
   dens sdk     <file_or_dir> [--ts <out.ts>] [--openapi <out.json>]
                                             Genera SDK TypeScript + OpenAPI 3.0 per il Frontend (0 token AI)
   dens graph   <file_or_dir>                Esporta il grafo JSON delle dipendenze (DAG)
@@ -102,9 +102,42 @@ func main() {
 			filepath.Base(args[0]), nFiles, len(mod.Types), len(mod.Stores), len(mod.Routes), len(mod.Funcs), warnCount)
 	case "emit":
 		if len(args) < 1 {
-			fatal("Uso: dens emit <file.dens>")
+			fatal("Uso: dens emit <file_or_dir> [--v2] [--clean] [--allow-races]")
 		}
-		out := transpileFile(args[0])
+		useV2 := os.Getenv("DENS_PARSER_V2") == "1"
+		cleanEmit := false
+		allowRaces := false
+		for _, a := range args[1:] {
+			switch a {
+			case "--v2":
+				useV2 = true
+				cleanEmit = true
+			case "--clean":
+				cleanEmit = true
+			case "--allow-races":
+				allowRaces = true
+			}
+		}
+		var mod2 *parser2.Module
+		if useV2 {
+			m2, diags, _, err := checkPathV2(args[0], allowRaces)
+			if err != nil {
+				fatal(err.Error())
+			}
+			errCount := 0
+			for _, d := range diags {
+				fmt.Fprint(os.Stderr, d.Format())
+				if d.Level != "warning" {
+					errCount++
+				}
+			}
+			if errCount > 0 {
+				fmt.Fprintf(os.Stderr, "\nFound %d error(s) before Go transpilation.\n", errCount)
+				os.Exit(1)
+			}
+			mod2 = m2
+		}
+		out := transpileFileWithOptions(args[0], codegen.Options{V2Module: mod2, StripLineDirs: cleanEmit})
 		fmt.Print(out.GoSource)
 	case "build", "test":
 		if len(args) < 1 {
@@ -123,8 +156,9 @@ func main() {
 				allowRaces = true
 			}
 		}
+		var mod2 *parser2.Module
 		if useV2 {
-			_, diags, _, err := checkPathV2(args[0], allowRaces)
+			m2, diags, _, err := checkPathV2(args[0], allowRaces)
 			if err != nil {
 				fatal(err.Error())
 			}
@@ -139,9 +173,10 @@ func main() {
 				fmt.Fprintf(os.Stderr, "\nFound %d error(s) before Go transpilation.\n", errCount)
 				os.Exit(1)
 			}
+			mod2 = m2
 		}
 		t0 := time.Now()
-		res, err := buildAndTest(args[0], outBin)
+		res, err := buildAndTestWithOptions(args[0], outBin, codegen.Options{V2Module: mod2})
 		if err != nil {
 			fatal(err.Error())
 		}
@@ -297,11 +332,15 @@ func fatal(msg string) {
 }
 
 func transpileFile(fp string) *codegen.Output {
+	return transpileFileWithOptions(fp, codegen.Options{})
+}
+
+func transpileFileWithOptions(fp string, opts codegen.Options) *codegen.Output {
 	ast, err := parser.ParsePath(fp)
 	if err != nil {
 		fatal(err.Error())
 	}
-	out, err := codegen.Generate(ast)
+	out, err := codegen.GenerateWithOptions(ast, opts)
 	if err != nil {
 		fatal(err.Error())
 	}
@@ -434,13 +473,17 @@ func detectGoModVersion() string {
 }
 
 func buildAndTest(fp, customOut string) (*buildMetrics, error) {
+	return buildAndTestWithOptions(fp, customOut, codegen.Options{})
+}
+
+func buildAndTestWithOptions(fp, customOut string, opts codegen.Options) (*buildMetrics, error) {
 	t0 := time.Now()
 	ast, err := parser.ParsePath(fp)
 	if err != nil {
 		return nil, err
 	}
 	raw := ast.Source
-	out, err := codegen.Generate(ast)
+	out, err := codegen.GenerateWithOptions(ast, opts)
 	if err != nil {
 		return nil, fmt.Errorf("%s", formatDensDiagnostics(err.Error(), raw, fp))
 	}

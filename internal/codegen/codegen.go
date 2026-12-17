@@ -13,11 +13,18 @@ import (
 
 	"github.com/Nextmind-srl/dens-lang/internal/lexer"
 	"github.com/Nextmind-srl/dens-lang/internal/parser"
+	"github.com/Nextmind-srl/dens-lang/internal/parser2"
 )
 
 type Output struct {
 	GoSource   string
 	TestSource string
+}
+
+// Options configures code generation (v2 AST emitter and clean emit without //line comments).
+type Options struct {
+	V2Module      *parser2.Module
+	StripLineDirs bool
 }
 
 func pascal(name string) string {
@@ -284,6 +291,10 @@ func rewriteDotFields(expr, itemVar string) string {
 
 // Generate transpiles a Dens AST into idiomatic, gofmt-formatted Go source + *_test.go.
 func Generate(f *parser.File) (*Output, error) {
+	return GenerateWithOptions(f, Options{})
+}
+
+func GenerateWithOptions(f *parser.File, opts Options) (*Output, error) {
 	fsmSet := map[string]bool{}
 	for _, fsm := range f.FSMs {
 		fsmSet[fsm.Name] = true
@@ -473,8 +484,27 @@ func Generate(f *parser.File) (*Output, error) {
 		return nil, err
 	}
 
-	// 3. Emit Functions (F) including memo(TTL) and all super-operators
+	// 3. Emit Functions (F) — use parser2 AST emitter when --v2 is active (zero regexes)
+	var v2FuncMap map[string]*parser2.FuncDecl
+	if opts.V2Module != nil {
+		v2FuncMap = make(map[string]*parser2.FuncDecl, len(opts.V2Module.Funcs))
+		for _, vfn := range opts.V2Module.Funcs {
+			v2FuncMap[vfn.Name] = vfn
+		}
+	}
 	for _, fn := range f.Funcs {
+		if v2Fn, ok := v2FuncMap[fn.Name]; ok && fn.MemoTTL == "" {
+			if !opts.StripLineDirs {
+				emitLineDirFile(&body, fn.SourceFile, fn.StartLine)
+			}
+			goCode, err := parser2.EmitFuncGo(v2Fn)
+			if err != nil {
+				return nil, fmt.Errorf("function %s (parser-v2): %w", fn.Name, err)
+			}
+			body.WriteString(goCode)
+			body.WriteByte('\n')
+			continue
+		}
 		if err := emitFunc(&body, fn, imports); err != nil {
 			return nil, fmt.Errorf("function %s: %w", fn.Name, err)
 		}
@@ -702,6 +732,18 @@ func Generate(f *parser.File) (*Output, error) {
 
 	// 4c. Emit on-demand standard runtime built-ins (J, NET, SH, MONEY, ReqCtx/AUTH) only if referenced
 	emitBuiltins(&body, imports)
+
+	if opts.StripLineDirs {
+		var cleaned bytes.Buffer
+		for _, ln := range strings.Split(body.String(), "\n") {
+			if strings.HasPrefix(ln, "//line ") {
+				continue
+			}
+			cleaned.WriteString(ln)
+			cleaned.WriteByte('\n')
+		}
+		body = cleaned
+	}
 
 	// Assemble final Go source with sorted imports + gofmt
 	var full bytes.Buffer

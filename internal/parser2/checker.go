@@ -259,6 +259,16 @@ func (c *checker) checkStmts(fn *FuncDecl, stmts []Stmt, env map[string]string, 
 			}
 			if s.Value != nil {
 				c.checkExpr(fn, s.Value, env, canFail, "")
+				// Tail-call forwarding: `R otherErrFunc(...)` inside a `?T` function returns (T, error) directly
+				if canFail && len(s.Values) == 0 {
+					if ce, ok := s.Value.(*CallExpr); ok {
+						if id, ok := ce.Fun.(*IdentExpr); ok {
+							if targetFn, ok := c.funcs[id.Name]; ok && strings.HasPrefix(targetFn.Return, "?") {
+								s.IsDirectErrReturn = true
+							}
+						}
+					}
+				}
 			}
 		case *AssignStmt:
 			for _, r := range s.Right {
@@ -389,6 +399,10 @@ func (c *checker) checkExpr(fn *FuncDecl, ex Expr, env map[string]string, canFai
 				}
 			}
 		}
+		// Fallback to enclosing function's return type if ValType is still unknown
+		if e.ValType == "" && fn.Return != "" {
+			e.ValType = normalizeType(fn.Return)
+		}
 	case *CatchExpr:
 		c.checkExpr(fn, e.X, env, canFail, pipeElemType)
 		c.checkExpr(fn, e.Handler, env, canFail, pipeElemType)
@@ -415,6 +429,10 @@ func (c *checker) checkExpr(fn *FuncDecl, ex Expr, env map[string]string, canFai
 			// Infer real projected element type for `@(.field)` or `@(expr)`!
 			if st.Op == "@" && len(st.Args) > 0 {
 				st.ProjType = c.inferPipeProjType(st.Args[0], elemType, env)
+				// If next stage is `sum` and ProjType couldn't be inferred, default to int
+				if st.ProjType == "" && i+1 < len(e.Stages) && e.Stages[i+1].Op == "sum" {
+					st.ProjType = "int"
+				}
 				elemType = st.ProjType
 			}
 		}

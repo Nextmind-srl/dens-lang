@@ -67,3 +67,9 @@ err == nil
 label(total) == "small"
 }
 ```
+
+## CLI & Parser v2 (`--v2`)
+- `dens check <dir>` — fast AST check before `go build` (Nim-style `file:line:col` errors + hints).
+- `dens build <dir> --v2` / `dens test <dir> --v2` — compile & test using the zero-regex AST emitter.
+- `dens emit <dir> --v2` (or `--clean`) — print clean `gofmt` Go without `//line` comments.
+- **Data-race guard `E016` (blocking by default in `--v2`):** mutating a module `VAR` inside an `HTTP` handler requires `[lock]` (or `HTTP * [lock]` or `sync.Mutex`); pass `--allow-races` only when using atomics/channels.
