@@ -90,3 +90,18 @@ Breakdown of the **223 / 223** real functions emitted from AST and validated by 
   1. Re-run external Docker/third-party suites (`ceph/s3-tests` 272/272, RealWorld Bruno 157/157, Todo-Backend 16/16, Schemathesis, Postgres/MySQL/Redis) against the `parser-v2` binaries.
   2. Add every regression case from GitHub Issue #1 as a `parser_test.go` test.
   3. Run local-model (14B–27B) retry/token comparison (`v0.9.0-rc.8` vs `v1.0`).
+
+---
+
+## 4. Planned Design Idea for v1.0 / v1.1 (To Review Before Implementation)
+
+### Quantized / Indexed Cross-Package Graph Slicing (`dens context`)
+Prompted by community feedback on how `dens context` stops at package boundaries and avoids pulling too much of the program into an agent's context:
+
+1. **Incremental Node Index (`.dens_index.json`):** workspace-level index keyed by `package.Symbol` with per-file SHA256 hashes (re-parses only modified `.dens` files, sub-5ms queries), storing kind, signature, estimated token count, outgoing `calls` (including across local packages), and reverse `called_by`.
+2. **3-Level Detail Quantization (LOD):**
+   - **Hop 0 (Target):** full body of the target symbol + directly referenced `T` / `FSM` / `STORE` definitions.
+   - **Hop 1 (Direct callees, including cross-package):** **signature + static contract only** (no body); agents drill down on demand with a follow-up `dens context pkg.Sym`.
+   - **Hop 2+ & external Go modules (`USE`/`I`):** pruned (import line only).
+3. **Explicit Token Budget (`dens context <dir> <sym> --budget 1200`):** BFS ordered by distance degrades nodes automatically from *full body → signature → omitted (with drill-down hint)* so god-functions never blow up the agent's context.
+4. **Static 1-Line Contract Cards (AST-extracted, zero LLM):** for each `F`, extract statically its signature, `?T` fallibility, touched `STORE`/`VAR` state, and emitted HTTP `FAIL` codes (~15 tokens per cross-package dependency instead of full bodies).
