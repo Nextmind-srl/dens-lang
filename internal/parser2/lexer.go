@@ -55,8 +55,10 @@ const (
 	TokPercent  // %
 	TokLT       // <
 	TokLE       // <=
+	TokShl      // <<
 	TokGT       // >
 	TokGE       // >=
+	TokShr      // >>
 	TokOther
 )
 
@@ -273,8 +275,12 @@ func Lex(file, src string) ([]Token, []string) {
 				k = TokMinusMin
 			case "<=":
 				k = TokLE
+			case "<<":
+				k = TokShl
 			case ">=":
 				k = TokGE
+			case ">>":
+				k = TokShr
 			}
 			if k != 0 {
 				emit(k, two, startL, startC)

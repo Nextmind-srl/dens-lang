@@ -338,7 +338,7 @@ func (p *Parser) readTypeExpr() string {
 	for {
 		t := p.cur()
 		switch t.Kind {
-		case TokQMark, TokStar, TokDot:
+		case TokQMark, TokStar, TokDot, TokEllipsis:
 			b.WriteString(t.Lit)
 			p.next()
 		case TokIdent:
@@ -499,6 +499,10 @@ func (p *Parser) parseStmt() Stmt {
 			return p.parseTXStmt()
 		case "if", "for", "switch":
 			return p.parseControlBlock(t.Lit)
+		case "case":
+			return p.parseCaseStmt(false)
+		case "default":
+			return p.parseCaseStmt(true)
 		case "type":
 			return p.parseRawGoStmt()
 		case "defer", "go":
@@ -611,12 +615,43 @@ func (p *Parser) parseTXStmt() *BlockStmt {
 	return bs
 }
 
+func (p *Parser) parseCaseStmt(isDefault bool) *CaseStmt {
+	start := p.next() // case or default
+	cs := &CaseStmt{IsDefault: isDefault, Span: start.Span}
+	if !isDefault {
+		for p.cur().Kind != TokColon && p.cur().Kind != TokNewline && p.cur().Kind != TokEOF {
+			if ex := p.parseExpr(0); ex != nil {
+				cs.Exprs = append(cs.Exprs, ex)
+			} else {
+				p.next()
+			}
+			if p.cur().Kind == TokComma {
+				p.next()
+			}
+		}
+	}
+	if p.cur().Kind == TokColon {
+		p.next()
+	}
+	return cs
+}
+
 func (p *Parser) parseControlBlock(kind string) *BlockStmt {
 	start := p.next()
 	bs := &BlockStmt{Kind: kind, Span: start.Span}
-	// Capture raw Go header tokens up to the block `{` (preserving composite literals like `[]string{...}` inside `for ... range`)
+	// Capture raw Go header tokens up to the block `{` (preserving composite literals and multi-line &&/|| conditions)
 	var hdr []string
-	for p.cur().Kind != TokEOF && p.cur().Kind != TokNewline {
+	for p.cur().Kind != TokEOF {
+		if p.cur().Kind == TokNewline {
+			if len(hdr) > 0 {
+				last := hdr[len(hdr)-1]
+				if last == "&&" || last == "||" || last == "," || last == "+" || last == "-" || last == "(" {
+					p.next()
+					continue
+				}
+			}
+			break
+		}
 		if p.cur().Kind == TokLBrace {
 			// Check if this `{` is a composite literal inside the header (followed by `}` and then another `{` on same/next line)
 			if len(hdr) > 0 {
@@ -713,7 +748,7 @@ func infixPrec(k TokKind) int {
 		return precCmp
 	case TokPlus, TokMinus:
 		return precAdd
-	case TokStar, TokSlash, TokPercent:
+	case TokStar, TokSlash, TokPercent, TokShl, TokShr:
 		return precMul
 	default:
 		return precNone
@@ -795,6 +830,7 @@ func (p *Parser) parseExpr(minPrec int) Expr {
 		}
 		if t.Kind == TokCoalesce {
 			opTok := p.next()
+			p.skipNewlines()
 			// Right-associative: `a ?? b ?? c` parses as `a ?? (b ?? c)`
 			right := p.parseExpr(prec)
 			left = &CoalesceExpr{Left: left, Right: right, Span: opTok.Span}
@@ -805,6 +841,7 @@ func (p *Parser) parseExpr(minPrec int) Expr {
 			continue
 		}
 		opTok := p.next()
+		p.skipNewlines()
 		right := p.parseExpr(prec + 1)
 		left = &BinaryExpr{Op: opTok.Kind, Left: left, Right: right, Span: opTok.Span}
 	}
@@ -1018,11 +1055,12 @@ func (p *Parser) parseCall(fn Expr) *CallExpr {
 		}
 		arg := p.parseExpr(0)
 		if arg != nil {
+			if p.cur().Kind == TokEllipsis {
+				ell := p.next()
+				arg = &UnaryExpr{Op: TokEllipsis, X: arg, Span: ell.Span}
+			}
 			ce.Args = append(ce.Args, arg)
 		} else {
-			p.next()
-		}
-		if p.cur().Kind == TokEllipsis {
 			p.next()
 		}
 		if p.cur().Kind == TokComma {
@@ -1067,10 +1105,24 @@ func (p *Parser) parseCompLit(typeName string, sp Span) *CompLitExpr {
 		if p.cur().Kind == TokRBrace {
 			break
 		}
+		// Nested elided-type composite literal inside slice/map: `[]T{{Key: val}, {Key: val}}`
+		if p.cur().Kind == TokLBrace {
+			nested := p.parseCompLit("", p.cur().Span)
+			cl.Elems = append(cl.Elems, CompLitElem{Val: nested})
+			if p.cur().Kind == TokComma {
+				p.next()
+			}
+			continue
+		}
 		ex := p.parseExpr(0)
 		if p.cur().Kind == TokColon {
 			p.next()
-			val := p.parseExpr(0)
+			var val Expr
+			if p.cur().Kind == TokLBrace {
+				val = p.parseCompLit("", p.cur().Span)
+			} else {
+				val = p.parseExpr(0)
+			}
 			if val != nil {
 				cl.Elems = append(cl.Elems, CompLitElem{Key: ex, Val: val})
 			}

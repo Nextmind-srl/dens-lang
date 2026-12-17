@@ -115,12 +115,19 @@ type RawStmt struct {
 	Span Span
 }
 
+type CaseStmt struct {
+	IsDefault bool
+	Exprs     []Expr
+	Span      Span
+}
+
 func (*FailStmt) stmtNode()   {}
 func (*ReturnStmt) stmtNode() {}
 func (*AssignStmt) stmtNode() {}
 func (*BlockStmt) stmtNode()  {}
 func (*ExprStmt) stmtNode()   {}
 func (*RawStmt) stmtNode()    {}
+func (*CaseStmt) stmtNode()   {}
 
 func (s *FailStmt) GetSpan() Span   { return s.Span }
 func (s *ReturnStmt) GetSpan() Span { return s.Span }
@@ -128,6 +135,7 @@ func (s *AssignStmt) GetSpan() Span { return s.Span }
 func (s *BlockStmt) GetSpan() Span  { return s.Span }
 func (s *ExprStmt) GetSpan() Span   { return s.Span }
 func (s *RawStmt) GetSpan() Span    { return s.Span }
+func (s *CaseStmt) GetSpan() Span   { return s.Span }
 
 // --- Expressions ---
 

@@ -323,3 +323,41 @@ func TestPhase2cEmitAllSixRealExamples(t *testing.T) {
 		t.Logf("%s: %d/%d functions valid Go", filepath.Base(dir), okCount, len(mod.Funcs))
 	}
 }
+
+func TestSwitchVariadicAndNestedCompLit(t *testing.T) {
+	src := `M main
+T Rule(label:s, keys:[]s)
+
+F matchRules(w:s, extra:...string)->s {
+	rules := []Rule{
+		{Label: "A", Keys: []string{"x", "y"}},
+		{Label: "B", Keys: extra},
+	}
+	switch w {
+	case "1", "one":
+		R rules[0].Label
+	default:
+		R pick(extra...)
+	}
+}
+`
+	mod := &Module{}
+	diags := ParseFile("sv.dens", src, mod)
+	diags = append(diags, Check(mod)...)
+	if len(diags) != 0 {
+		for _, d := range diags {
+			t.Fatal(d.Format())
+		}
+	}
+	emitted, err := EmitFuncGo(mod.Funcs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	if _, err := parser.ParseFile(fset, "sv.go", "package main\n"+emitted, 0); err != nil {
+		t.Fatalf("go/parser failed: %v\n%s", err, emitted)
+	}
+	if !strings.Contains(emitted, "extra ...string") || !strings.Contains(emitted, "pick(extra...)") || !strings.Contains(emitted, `case "1", "one":`) {
+		t.Errorf("unexpected emitted Go:\n%s", emitted)
+	}
+}

@@ -82,6 +82,9 @@ func goTypeName(t string) string {
 	case "money":
 		return "int64"
 	}
+	if strings.HasPrefix(t, "...") {
+		return "..." + goTypeName(strings.TrimPrefix(t, "..."))
+	}
 	if strings.HasPrefix(t, "[]") {
 		return "[]" + goTypeName(strings.TrimPrefix(t, "[]"))
 	}
@@ -228,6 +231,17 @@ func (e *emitter) emitStmt(out *strings.Builder, st Stmt) {
 	case *RawStmt:
 		fmt.Fprintf(out, "\t%s\n", s.Code)
 
+	case *CaseStmt:
+		if s.IsDefault {
+			out.WriteString("\tdefault:\n")
+		} else {
+			var es []string
+			for _, ex := range s.Exprs {
+				es = append(es, e.emitExpr(out, ex, ""))
+			}
+			fmt.Fprintf(out, "\tcase %s:\n", strings.Join(es, ", "))
+		}
+
 	case *ExprStmt:
 		if b, ok := s.Expr.(*BangExpr); ok {
 			// Statement-level `call()!`: discard value cleanly if any, propagate error
@@ -257,6 +271,9 @@ func (e *emitter) emitExpr(out *strings.Builder, ex Expr, itemVar string) string
 	case *LitExpr:
 		return x.Val
 	case *UnaryExpr:
+		if x.Op == TokEllipsis {
+			return e.emitExpr(out, x.X, itemVar) + "..."
+		}
 		return tokOpStr(x.Op) + e.emitExpr(out, x.X, itemVar)
 	case *BinaryExpr:
 		return fmt.Sprintf("(%s %s %s)", e.emitExpr(out, x.Left, itemVar), tokOpStr(x.Op), e.emitExpr(out, x.Right, itemVar))
@@ -461,10 +478,14 @@ func tokOpStr(k TokKind) string {
 		return "<"
 	case TokLE:
 		return "<="
+	case TokShl:
+		return "<<"
 	case TokGT:
 		return ">"
 	case TokGE:
 		return ">="
+	case TokShr:
+		return ">>"
 	case TokPlus:
 		return "+"
 	case TokMinus:
