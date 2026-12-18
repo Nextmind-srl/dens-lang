@@ -155,7 +155,11 @@ func (e *emitter) emitStmt(out *strings.Builder, st Stmt) {
 		} else if strings.HasPrefix(msgStr, "HTTPErr(") || strings.HasPrefix(msgStr, "HTTPError{") || strings.HasPrefix(msgStr, "fmt.Errorf(") || strings.HasPrefix(msgStr, "errors.New(") {
 			errExpr = msgStr
 		}
-		fmt.Fprintf(out, "\tif %s {\n\t\t%s\n\t}\n", condStr, e.errReturn(errExpr))
+		if condStr == "true" {
+			fmt.Fprintf(out, "\t%s\n", e.errReturn(errExpr))
+		} else {
+			fmt.Fprintf(out, "\tif %s {\n\t\t%s\n\t}\n", condStr, e.errReturn(errExpr))
+		}
 
 	case *ReturnStmt:
 		var vals []string

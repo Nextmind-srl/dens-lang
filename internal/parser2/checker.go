@@ -441,6 +441,9 @@ func (c *checker) checkStmts(fn *FuncDecl, stmts []Stmt, env map[string]string, 
 			if s.Kind == "for" && strings.Contains(s.HeaderRaw, ":= range ") {
 				c.bindRangeLoopVars(s.HeaderRaw, child)
 			}
+			if s.HeaderRaw != "" {
+				s.HeaderRaw = c.normalizeHeaderFieldCasing(s.HeaderRaw, child)
+			}
 			c.checkStmts(fn, s.Stmts, child, canFail)
 			if len(s.ElseStmts) > 0 {
 				elseChild := map[string]string{}
@@ -486,6 +489,14 @@ func (c *checker) checkExpr(fn *FuncDecl, ex Expr, env map[string]string, canFai
 			e.LeftType = lt
 		}
 	case *CallExpr:
+		if len(e.Args) == 1 {
+			if id, ok := e.Fun.(*IdentExpr); ok && env[id.Name] == "" && c.funcs[id.Name] == nil {
+				switch id.Name {
+				case "s", "i", "i64", "f", "b", "money":
+					id.Name = goTypeName(id.Name)
+				}
+			}
+		}
 		c.checkExpr(fn, e.Fun, env, canFail, pipeElemType)
 		for _, a := range e.Args {
 			c.checkExpr(fn, a, env, canFail, pipeElemType)
@@ -495,7 +506,15 @@ func (c *checker) checkExpr(fn *FuncDecl, ex Expr, env map[string]string, canFai
 		c.checkExpr(fn, e.X, env, canFail, pipeElemType)
 		c.checkExpr(fn, e.Index, env, canFail, pipeElemType)
 	case *CompLitExpr:
+		td := c.types[e.TypeName]
 		for _, el := range e.Elems {
+			if td != nil && len(td.Fields) > 0 {
+				if k, ok := el.Key.(*IdentExpr); ok {
+					if canon := canonicalFieldName(td, k.Name); canon != "" {
+						k.Name = canon
+					}
+				}
+			}
 			if el.Val != nil {
 				c.checkExpr(fn, el.Val, env, canFail, pipeElemType)
 			}
@@ -512,11 +531,12 @@ func (c *checker) checkExpr(fn *FuncDecl, ex Expr, env map[string]string, canFai
 			}
 		} else if e.X != nil {
 			c.checkExpr(fn, e.X, env, canFail, pipeElemType)
-			// Direct struct field access `x.Foo`: verify field exists on declared T!
+			// Direct struct field access `x.Foo` or `x.foo`: normalize casing or emit E015!
 			recvType := strings.TrimPrefix(c.inferExprType(e.X, env), "*")
 			if td, ok := c.types[recvType]; ok && len(td.Fields) > 0 {
-				// Allow generated Validate() method on T structs
-				if e.Field != "Validate" && !hasField(td, e.Field) {
+				if canon := canonicalFieldName(td, e.Field); canon != "" {
+					e.Field = canon
+				} else if e.Field != "Validate" {
 					c.err("E015", e.Span,
 						fmt.Sprintf("type %q has no field or method %q", td.Name, e.Field),
 						fmt.Sprintf("valid fields on %s: %s", td.Name, fieldList(td)))
@@ -944,14 +964,59 @@ func toGoExported(name string) string {
 	return b.String()
 }
 
-func hasField(td *TypeDecl, name string) bool {
+func canonicalFieldName(td *TypeDecl, name string) string {
 	want := toGoExported(name)
 	for _, f := range td.Fields {
 		if strings.EqualFold(f.Name, name) || strings.EqualFold(toGoExported(f.Name), want) {
-			return true
+			return toGoExported(f.Name)
 		}
 	}
-	return false
+	return ""
+}
+
+func (c *checker) normalizeHeaderFieldCasing(header string, env map[string]string) string {
+	toks, _ := Lex("", header)
+	var out []string
+	for i := 0; i < len(toks); i++ {
+		t := toks[i]
+		if t.Kind == TokEOF || t.Kind == TokNewline {
+			continue
+		}
+		if t.Kind == TokIdent && i+2 < len(toks) && toks[i+1].Kind == TokDot && toks[i+2].Kind == TokIdent {
+			curType := strings.TrimPrefix(env[t.Lit], "*")
+			out = append(out, t.Lit)
+			for i+2 < len(toks) && toks[i+1].Kind == TokDot && toks[i+2].Kind == TokIdent {
+				field := toks[i+2].Lit
+				if td, ok := c.types[curType]; ok && len(td.Fields) > 0 {
+					if canon := canonicalFieldName(td, field); canon != "" {
+						field = canon
+						nextType := ""
+						want := toGoExported(canon)
+						for _, f := range td.Fields {
+							if strings.EqualFold(toGoExported(f.Name), want) {
+								nextType = strings.TrimPrefix(normalizeType(f.Type), "*")
+								break
+							}
+						}
+						curType = nextType
+					} else {
+						curType = ""
+					}
+				} else {
+					curType = ""
+				}
+				out = append(out, ".", field)
+				i += 2
+			}
+			continue
+		}
+		out = append(out, t.Lit)
+	}
+	return strings.Join(out, " ")
+}
+
+func hasField(td *TypeDecl, name string) bool {
+	return canonicalFieldName(td, name) != ""
 }
 
 func fieldList(td *TypeDecl) string {

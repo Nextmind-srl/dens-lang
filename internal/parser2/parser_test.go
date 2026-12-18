@@ -939,3 +939,70 @@ F save(cap:i, x:i)->? {
 		t.Fatalf("emitted Go failed go/parser: %v\n%s", err, goCode)
 	}
 }
+
+func TestErgonomicDensFieldCasingCastsAndUnconditionalFail(t *testing.T) {
+	src := `M main
+
+T TxStep(from:s, to:s, amount:i64)
+
+F apply(step:TxStep, raw:i64, flag:b)->?s {
+	if step.amount <= 0 {
+		FAIL "bad amount"
+	}
+	if flag {
+		FAIL "rejected" 422
+	}
+	if step.from == "" {
+		FAIL 400 "missing from"
+	}
+	alt := TxStep{from: step.from, to: step.to, amount: i64(10)}
+	_ = alt.amount
+	_ = i(raw)
+	_ = f(raw)
+	_ = s(step.from)
+	_ = b(flag)
+	R step.from
+}
+
+F badTypo(step:TxStep)->s {
+	R step.frm
+}
+`
+	mod := &Module{}
+	diags := ParseFile("ergo.dens", src, mod)
+	diags = append(diags, Check(mod)...)
+	if len(diags) != 1 || diags[0].Code != "E015" {
+		for _, d := range diags {
+			t.Log("\n" + d.Format())
+		}
+		t.Fatalf("expected exactly 1 E015 typo diagnostic, got %d", len(diags))
+	}
+	goCode, err := EmitFuncGo(mod.Funcs[0])
+	if err != nil {
+		t.Fatalf("EmitFuncGo failed: %v", err)
+	}
+	for _, want := range []string{
+		"step.Amount",
+		"step.From",
+		`TxStep{From: step.From, To: step.To, Amount: int64(10)}`,
+		"alt.Amount",
+		"int(raw)",
+		"float64(raw)",
+		"string(step.From)",
+		"bool(flag)",
+		`return "", errors.New("bad amount")`,
+		`return "", HTTPError{Code: 422, Msg: "rejected"}`,
+		`return "", HTTPError{Code: 400, Msg: "missing from"}`,
+	} {
+		if !strings.Contains(goCode, want) {
+			t.Errorf("expected %q in emitted Go:\n%s", want, goCode)
+		}
+	}
+	if strings.Contains(goCode, "if true") {
+		t.Errorf("unexpected 'if true' for unconditional FAIL:\n%s", goCode)
+	}
+	fset := token.NewFileSet()
+	if _, err := parser.ParseFile(fset, "ergo.go", "package main\n"+goCode, 0); err != nil {
+		t.Fatalf("emitted Go failed go/parser: %v\n%s", err, goCode)
+	}
+}

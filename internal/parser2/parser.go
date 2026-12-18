@@ -676,6 +676,40 @@ func (p *Parser) parseStmt() Stmt {
 
 func (p *Parser) parseFailStmt() *FailStmt {
 	start := p.next() // FAIL
+	// Unconditional FAIL "msg" [422] or FAIL 422 ["=>"] "msg"
+	if p.cur().Kind == TokString || p.cur().Kind == TokRawString {
+		msg := p.parseExpr(0)
+		fs := &FailStmt{Cond: &IdentExpr{Name: "true", Span: start.Span}, Msg: msg, Span: start.Span}
+		if p.cur().Kind == TokInt {
+			if code, err := strconv.Atoi(p.cur().Lit); err == nil {
+				fs.Status = code
+				if code < 400 || code > 599 {
+					p.err("E006", p.cur().Span,
+						fmt.Sprintf("HTTP FAIL status %d is outside 400..599", code),
+						"use a 4xx or 5xx HTTP status code (e.g. 400, 404, 409, 422)")
+				}
+			}
+			p.next()
+		}
+		return fs
+	}
+	if p.cur().Kind == TokInt && (p.peek(1).Kind == TokString || p.peek(1).Kind == TokRawString || p.peek(1).Kind == TokFatArrow) {
+		fs := &FailStmt{Cond: &IdentExpr{Name: "true", Span: start.Span}, Span: start.Span}
+		if code, err := strconv.Atoi(p.cur().Lit); err == nil {
+			fs.Status = code
+			if code < 400 || code > 599 {
+				p.err("E006", p.cur().Span,
+					fmt.Sprintf("HTTP FAIL status %d is outside 400..599", code),
+					"use a 4xx or 5xx HTTP status code (e.g. 400, 404, 409, 422)")
+			}
+		}
+		p.next()
+		if p.cur().Kind == TokFatArrow {
+			p.next()
+		}
+		fs.Msg = p.parseExpr(0)
+		return fs
+	}
 	cond := p.parseExpr(0)
 	fs := &FailStmt{Cond: cond, Span: start.Span}
 	// Optional HTTP status code: FAIL cond 422 "msg" or FAIL cond 422 => expr
