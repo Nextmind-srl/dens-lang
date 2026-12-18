@@ -40,6 +40,7 @@ const (
 	TokEqEq     // ==
 	TokDefine   // :=
 	TokArrow    // ->
+	TokLArrow   // <-
 	TokFatArrow // =>
 	TokQMark    // ?
 	TokCoalesce // ??
@@ -261,6 +262,8 @@ func Lex(file, src string) ([]Token, []string) {
 				k = TokDefine
 			case "->":
 				k = TokArrow
+			case "<-":
+				k = TokLArrow
 			case "=>":
 				k = TokFatArrow
 			case "??":

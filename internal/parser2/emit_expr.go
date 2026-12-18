@@ -93,6 +93,11 @@ func goTypeName(t string) string {
 			return fmt.Sprintf("map[%s]%s", goTypeName(t[4:idx]), goTypeName(t[idx+1:]))
 		}
 	}
+	for _, pfx := range []string{"chan<- ", "<-chan ", "chan "} {
+		if strings.HasPrefix(t, pfx) {
+			return pfx + goTypeName(strings.TrimPrefix(t, pfx))
+		}
+	}
 	if strings.HasPrefix(t, "*") {
 		return "*" + goTypeName(strings.TrimPrefix(t, "*"))
 	}
@@ -231,6 +236,10 @@ func (e *emitter) emitStmt(out *strings.Builder, st Stmt) {
 			}
 			rhs := e.emitExpr(out, s.Right[0], "")
 			fmt.Fprintf(out, "\t%s = append(%s, %s)\n", lhs, lhs, rhs)
+			return
+		}
+		if s.Op == TokLArrow && len(s.Left) == 1 && len(s.Right) == 1 {
+			fmt.Fprintf(out, "\t%s <- %s\n", e.emitExpr(out, s.Left[0], ""), e.emitExpr(out, s.Right[0], ""))
 			return
 		}
 		var ls, rs []string
@@ -690,6 +699,8 @@ func tokOpStr(k TokKind) string {
 		return "!="
 	case TokLT:
 		return "<"
+	case TokLArrow:
+		return "<-"
 	case TokLE:
 		return "<="
 	case TokShl:

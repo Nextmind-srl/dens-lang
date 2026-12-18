@@ -406,10 +406,21 @@ func (p *Parser) readTypeExpr() string {
 	for {
 		t := p.cur()
 		switch t.Kind {
-		case TokQMark, TokStar, TokDot, TokEllipsis:
+		case TokQMark, TokStar, TokDot, TokEllipsis, TokLArrow:
 			b.WriteString(t.Lit)
 			p.next()
 		case TokIdent:
+			if t.Lit == "chan" {
+				b.WriteString("chan")
+				p.next()
+				if p.cur().Kind == TokLArrow {
+					b.WriteString("<-")
+					p.next()
+				}
+				b.WriteByte(' ')
+				b.WriteString(p.readTypeExpr())
+				return b.String()
+			}
 			// Handle Go function type `func(int64) bool` or `func(*Article) bool`
 			if t.Lit == "func" && p.peek(1).Kind == TokLParen {
 				b.WriteString("func")
@@ -644,6 +655,10 @@ func (p *Parser) parseStmt() Stmt {
 		}
 	}
 	switch p.cur().Kind {
+	case TokLArrow:
+		opTok := p.next()
+		rhs := p.parseExpr(0)
+		return &AssignStmt{Op: TokLArrow, Left: lhs, Right: []Expr{rhs}, Span: opTok.Span}
 	case TokDefine, TokEq, TokPlusEq, TokMinusEq:
 		opTok := p.next()
 		rhs := []Expr{p.parseExpr(0)}
@@ -1028,6 +1043,18 @@ func (p *Parser) parsePrefix() Expr {
 			}
 			return &IdentExpr{Name: def, Span: start.Span}
 		}
+		if t.Lit == "chan" {
+			start := p.next()
+			var ct strings.Builder
+			ct.WriteString("chan")
+			if p.cur().Kind == TokLArrow {
+				ct.WriteString("<-")
+				p.next()
+			}
+			ct.WriteByte(' ')
+			ct.WriteString(p.readTypeExpr())
+			return &IdentExpr{Name: ct.String(), Span: start.Span}
+		}
 		if t.Lit == "func" && p.peek(1).Kind == TokLParen {
 			start := p.next()
 			var fb strings.Builder
@@ -1079,7 +1106,7 @@ func (p *Parser) parsePrefix() Expr {
 			break
 		}
 		return me
-	case TokBang, TokMinus, TokStar, TokAmp, TokEllipsis:
+	case TokBang, TokMinus, TokStar, TokAmp, TokEllipsis, TokLArrow:
 		p.next()
 		x := p.parseExpr(precUnary)
 		return &UnaryExpr{Op: t.Kind, X: x, Span: t.Span}

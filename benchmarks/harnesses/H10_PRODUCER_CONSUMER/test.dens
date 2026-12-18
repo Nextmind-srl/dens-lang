@@ -1,0 +1,38 @@
+M eval
+I fmt,time
+
+F expectedChecksum(n:i)->i64{
+  var sum int64
+  for i := 0; i < n; i++ {
+    id := int64(i)
+    sum += (id*31 + 17) % 100003
+  }
+  R sum
+}
+
+TEST hiddenProducerConsumer{
+  c0, s0 := runProducerConsumer(0, 10, 2, 4)
+  if c0 != 0 || s0 != 0 { t.Fatalf("zero producers got (%d,%d)", c0, s0) }
+
+  c1, s1 := runProducerConsumer(3, 0, 2, 4)
+  if c1 != 0 || s1 != 0 { t.Fatalf("zero items got (%d,%d)", c1, s1) }
+
+  c2, s2 := runProducerConsumer(4, 50, 3, 2)
+  want2 := expectedChecksum(200)
+  if c2 != 200 || s2 != want2 { t.Fatalf("small buf got (%d,%d) want (200,%d)", c2, s2, want2) }
+
+  c3, s3 := runProducerConsumer(8, 100, 2, 4)
+  want3 := expectedChecksum(800)
+  if c3 != 800 || s3 != want3 { t.Fatalf("many prod got (%d,%d) want (800,%d)", c3, s3, want3) }
+
+  c4, s4 := runProducerConsumer(2, 200, 8, 1)
+  want4 := expectedChecksum(400)
+  if c4 != 400 || s4 != want4 { t.Fatalf("buf=1 got (%d,%d) want (400,%d)", c4, s4, want4) }
+
+  wantBench := expectedChecksum(40000)
+  t0 := time.Now()
+  cb, sb := runProducerConsumer(8, 5000, 8, 32)
+  ms := float64(time.Since(t0).Microseconds()) / 1000.0
+  if cb != 40000 || sb != wantBench { t.Fatalf("bench got (%d,%d) want (40000,%d)", cb, sb, wantBench) }
+  fmt.Printf("RUNTIME_MS=%.3f\n", ms)
+}

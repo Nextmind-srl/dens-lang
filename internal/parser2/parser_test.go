@@ -861,3 +861,37 @@ F netSum(txs:[]Tx)->f {
 		t.Fatalf("emitted Go failed go/parser: %v\n%s", err, goCode)
 	}
 }
+
+func TestChannelsMakeSendReceive(t *testing.T) {
+	src := `M main
+
+F pipeChan(bufSize:i)->i64 {
+	ch := make(chan int64, bufSize)
+	ch <- int64(42)
+	v := <-ch
+	R v
+}
+`
+	mod := &Module{}
+	diags := ParseFile("chan.dens", src, mod)
+	diags = append(diags, Check(mod)...)
+	if len(diags) != 0 {
+		for _, d := range diags {
+			t.Errorf("unexpected diag:\n%s", d.Format())
+		}
+		t.FailNow()
+	}
+	goCode, err := EmitFuncGo(mod.Funcs[0])
+	if err != nil {
+		t.Fatalf("EmitFuncGo failed: %v", err)
+	}
+	for _, want := range []string{"make(chan int64, bufSize)", "ch <- int64(42)", "v := <-ch"} {
+		if !strings.Contains(goCode, want) {
+			t.Errorf("expected %q in emitted Go:\n%s", want, goCode)
+		}
+	}
+	fset := token.NewFileSet()
+	if _, err := parser.ParseFile(fset, "chan.go", "package main\n"+goCode, 0); err != nil {
+		t.Fatalf("emitted Go failed go/parser: %v\n%s", err, goCode)
+	}
+}
