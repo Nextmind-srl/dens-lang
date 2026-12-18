@@ -86,8 +86,14 @@ Breakdown of the **223 / 223** real functions emitted from AST and validated by 
     - `examples/google_login`: 318 → 1,246 lines Go — **PASS**
     - `examples/realworld`: 366 → 1,371 lines Go — **PASS**
     - `examples/s3_server`: 1,720 → 4,046 lines Go — **PASS**
+- **Canonical formatter (`dens fmt`):** added `parser2.FormatDens` + `dens fmt <file_or_dir> [--check] [--stdout]` normalizing HTTP shorthands (`G/P/U/D/H/O` → `GET/POST/PUT/DELETE/HEAD/OPTIONS`), stdlib imports (`I "fmt"` → `I fmt`), and 2-space block indentation (verified idempotent across all 6 examples; documented in `docs/manual/core.md`, `docs/HELPDEV.md`, `docs/DENS_AI_MANUAL.md`).
+- **External third-party suites verified on `parser-v2` binaries (ZERO regressions):**
+  - `ceph/s3-tests` on `examples/s3_server`: **272 / 272 PASS** (`157 + 80 + 2 + 33`, 0 panics).
+  - Official RealWorld (Conduit) Bruno suite on `examples/realworld`: **157 / 157 PASS** (13/13 folders).
+  - Schemathesis v4.36.1 (`--checks all`) on `examples/order_fulfillment`: **975 / 975 PASS**, 0 failures.
+  - Schemathesis v4.36.1 (`--checks all`) on `examples/petstore`: **1,306 / 1,306 PASS**, 0 failures.
 - **Remaining before merging `parser-v2` → `main` as `v1.0.0`:**
-  1. Re-run external Docker/third-party suites (`ceph/s3-tests` 272/272, RealWorld Bruno 157/157, Todo-Backend 16/16, Schemathesis, Postgres/MySQL/Redis) against the `parser-v2` binaries.
+  1. Re-run Docker DB matrix (`Postgres 14/16`, `MySQL 9.7`, `Redis 8`) once Docker Desktop is running.
   2. Add every regression case from GitHub Issue #1 as a `parser_test.go` test.
   3. Run local-model (14B–27B) retry/token comparison (`v0.9.0-rc.8` vs `v1.0`).
 

@@ -46,10 +46,11 @@ func usage() {
 Universal Pure Go (%s/%s · Zero CGo)
 
 Comandi:
-  dens check   <file_or_dir> [--allow-races] Analisi statica pre-transpilazione (parser v2, diagnostica stile Nim + E016 data-race)
-  dens emit    <file_or_dir> [--v2] [--clean] Stampa il codice Go idiomatico (gofmt) generato (--clean/--v2: senza commenti //line)
-  dens build   <file_or_dir> [-o <bin>] [--v2] [--allow-races] Transpila (singolo file o cartella multi-file), go test e go build
-  dens test    <file_or_dir> [--v2] [--allow-races] Transpila ed esegue i test inline (go test -v)
+  dens fmt     <file_or_dir> [--check] [--stdout] Normalizza i file .dens nella forma canonica unica (HTTP GET/POST/..., import, indentazione)
+  dens check   <file_or_dir> [--allow-races] Analisi statica pre-transpilazione (parser v2, diagnostica stile Nim + E001-E019)
+  dens emit    <file_or_dir> [--clean] [--legacy] Stampa il codice Go idiomatico (gofmt) generato (parser v2 default, senza //line)
+  dens build   <file_or_dir> [-o <bin>] [--legacy] [--allow-races] Transpila (singolo file o cartella multi-file), go test e go build
+  dens test    <file_or_dir> [--legacy] [--allow-races] Transpila ed esegue i test inline (go test -v)
   dens sdk     <file_or_dir> [--ts <out.ts>] [--openapi <out.json>]
                                             Genera SDK TypeScript + OpenAPI 3.0 per il Frontend (0 token AI)
   dens graph   <file_or_dir>                Esporta il grafo JSON delle dipendenze (DAG)
@@ -71,6 +72,56 @@ func main() {
 	args := os.Args[2:]
 
 	switch cmd {
+	case "fmt":
+		if len(args) < 1 {
+			fatal("Uso: dens fmt <file_or_dir> [--check] [--stdout]")
+		}
+		checkOnly := false
+		toStdout := false
+		for _, a := range args[1:] {
+			switch a {
+			case "--check":
+				checkOnly = true
+			case "--stdout":
+				toStdout = true
+			}
+		}
+		files, err := collectDensFiles(args[0])
+		if err != nil {
+			fatal(err.Error())
+		}
+		changed := 0
+		for _, f := range files {
+			raw, err := os.ReadFile(f)
+			if err != nil {
+				fatal(err.Error())
+			}
+			formatted := parser2.FormatDens(string(raw))
+			if toStdout {
+				fmt.Print(formatted)
+				continue
+			}
+			if formatted != string(raw) {
+				changed++
+				if checkOnly {
+					fmt.Fprintf(os.Stderr, "needs fmt: %s\n", f)
+				} else {
+					if err := os.WriteFile(f, []byte(formatted), 0644); err != nil {
+						fatal(err.Error())
+					}
+					fmt.Printf("formatted: %s\n", f)
+				}
+			}
+		}
+		if checkOnly {
+			if changed > 0 {
+				fmt.Fprintf(os.Stderr, "\n%d file(s) not in canonical Dens form. Run `dens fmt %s`.\n", changed, args[0])
+				os.Exit(1)
+			}
+			fmt.Printf("✅ %s: %d file(s) already in canonical Dens form\n", filepath.Base(args[0]), len(files))
+		} else if !toStdout {
+			fmt.Printf("✅ dens fmt: %d/%d file(s) formatted\n", changed, len(files))
+		}
 	case "check":
 		if len(args) < 1 {
 			fatal("Uso: dens check <file_or_dir> [--allow-races]")
@@ -674,25 +725,32 @@ func runBench(dir string) error {
 	return nil
 }
 
-func checkPathV2(target string, allowRaces bool) (*parser2.Module, []parser2.Diagnostic, int, error) {
+func collectDensFiles(target string) ([]string, error) {
 	info, err := os.Stat(target)
 	if err != nil {
-		return nil, nil, 0, err
+		return nil, err
+	}
+	if !info.IsDir() {
+		return []string{target}, nil
+	}
+	entries, err := os.ReadDir(target)
+	if err != nil {
+		return nil, err
 	}
 	var files []string
-	if info.IsDir() {
-		entries, err := os.ReadDir(target)
-		if err != nil {
-			return nil, nil, 0, err
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".dens") {
+			files = append(files, filepath.Join(target, e.Name()))
 		}
-		for _, e := range entries {
-			if !e.IsDir() && strings.HasSuffix(e.Name(), ".dens") {
-				files = append(files, filepath.Join(target, e.Name()))
-			}
-		}
-		sort.Strings(files)
-	} else {
-		files = []string{target}
+	}
+	sort.Strings(files)
+	return files, nil
+}
+
+func checkPathV2(target string, allowRaces bool) (*parser2.Module, []parser2.Diagnostic, int, error) {
+	files, err := collectDensFiles(target)
+	if err != nil {
+		return nil, nil, 0, err
 	}
 	mod := &parser2.Module{AllowRaces: allowRaces}
 	var allDiags []parser2.Diagnostic

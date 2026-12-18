@@ -24,6 +24,7 @@ Only the constructs on this page exist. Do not invent others.
 | `x = ? J.present(b, "bio") => J.str(b, "bio")` | `x = J.str(b, "bio", x)` (default when the key is absent) |
 | `J.str(ctx.Body, "user.email")` repeated | `in := J.sub(ctx.Body, "user")` then `J.str(in, "email")` |
 | `[lock]` on every route | one line `HTTP * [lock]` |
+| `HTTP G /x fn`, `I "fmt"`, inconsistent indent | run `dens fmt <dir>` to normalize to canonical form (`HTTP GET /x fn`, `I fmt`, 2-space indent; `--check` for CI) |
 | `E016` data-race error on `VAR` in HTTP handler | add `[lock]` on the route or `HTTP * [lock]` (or guard with `sync.Mutex`; `--allow-races` downgrades to warning for atomics/channels) |
 | `E017`/`E018`/`E019` pre-transpilation errors | `E017` = unknown field type in `T(...)`; `E018` = unknown `FSM` state literal; `E019` = wrong argument count on local `F` or `STORE` call |
 | noisy `//line` comments in `dens emit` | `dens emit <dir>` emits clean Go by default on `parser-v2` (`--legacy` for old regex parser); run `dens check <dir>` for fast AST diagnostics |

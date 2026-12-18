@@ -69,6 +69,7 @@ label(total) == "small"
 ```
 
 ## CLI & Parser v2 (Default on `parser-v2`)
+- `dens fmt <dir>` — normalize `.dens` files into the single canonical form (`HTTP GET/POST/...`, stdlib `I pkg`, 2-space indent; `--check` for CI, `--stdout` to preview). **AI workflow:** run `dens fmt <dir>` → `dens check <dir>` → `dens build <dir>`.
 - `dens check <dir>` — fast AST check before `go build` (Nim-style `file:line:col` errors `E001–E019` + fix hints).
 - `dens build <dir>` / `dens test <dir>` — compile & test using the zero-regex AST emitter by default (`--legacy` falls back to the old regex parser).
 - `dens emit <dir>` — print clean `gofmt` Go without `//line` comments by default.

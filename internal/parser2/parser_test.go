@@ -522,3 +522,54 @@ TEST "catches field typo in TEST" {
 		t.Errorf("expected 1 E015 (field typo inside TEST block), got %d", got["E015"])
 	}
 }
+
+func TestDensFmtCanonicalAndIdempotent(t *testing.T) {
+	messy := "M main   \r\nI \"fmt\"\r\nI \"encoding/json\"\r\nUSE \"github.com/redis/go-redis/v9\"\r\n\r\n\r\n\r\nHTTP G /todos listTodos\r\nHTTP P /todos addTodo [status=201]\r\nHTTP U /todos/:id updTodo\r\nHTTP D /todos/:id delTodo\r\n\r\nF addTodo(ctx:ReqCtx)->?any {\r\n    x := 1   \r\n  if x > 0 {\r\nR x\r\n}\r\n  R 0\r\n}\r\n"
+	got := FormatDens(messy)
+	for _, want := range []string{
+		"I fmt\n",
+		"I encoding/json\n",
+		`USE "github.com/redis/go-redis/v9"`,
+		"HTTP GET /todos listTodos\n",
+		"HTTP POST /todos addTodo [status=201]\n",
+		"HTTP PUT /todos/:id updTodo\n",
+		"HTTP DELETE /todos/:id delTodo\n",
+		"  x := 1\n",
+		"  if x > 0 {\n    R x\n  }\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("FormatDens missing %q in:\n%s", want, got)
+		}
+	}
+	if FormatDens(got) != got {
+		t.Fatalf("FormatDens is not idempotent!\nFirst:\n%s\nSecond:\n%s", got, FormatDens(got))
+	}
+
+	// Verify idempotency + zero parse/check regressions across all 6 real examples
+	examples := []string{"todobackend", "petstore", "order_fulfillment", "google_login", "realworld", "s3_server"}
+	for _, ex := range examples {
+		dir := filepath.Join("..", "..", "examples", ex)
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("readdir %s: %v", ex, err)
+		}
+		mod := &Module{}
+		var diags []Diagnostic
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".dens") {
+				continue
+			}
+			raw, _ := os.ReadFile(filepath.Join(dir, e.Name()))
+			f1 := FormatDens(string(raw))
+			f2 := FormatDens(f1)
+			if f1 != f2 {
+				t.Fatalf("%s/%s: FormatDens not idempotent", ex, e.Name())
+			}
+			diags = append(diags, ParseFile(e.Name(), f1, mod)...)
+		}
+		diags = append(diags, Check(mod)...)
+		if len(diags) != 0 {
+			t.Fatalf("%s failed Check after FormatDens: %s", ex, diags[0].Format())
+		}
+	}
+}
