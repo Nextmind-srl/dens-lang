@@ -533,7 +533,7 @@ F callGeminiHTTP(p:ProviderModel,apiKey:s,sysPrompt:s,userPrompt:s)->LLMResult{
 base := strings.TrimRight(strings.TrimSpace(p.BaseUrl), "/")
 base = ? base == "" => "https://generativelanguage.googleapis.com"
 endpoint := ? strings.Contains(base, ":generateContent") => base + "?key=" + apiKey | _ => base + "/v1beta/models/" + p.ModelId + ":generateContent?key=" + apiKey
-body := J.obj("system_instruction", J.obj("parts", J.arr(J.obj("text", sysPrompt))), "contents", J.arr(J.obj("role", "user", "parts", J.arr(J.obj("text", userPrompt)))), "generationConfig", J.obj("temperature", p.Temperature))
+body := J.obj("system_instruction", J.obj("parts", J.arr(J.obj("text", sysPrompt))), "contents", J.arr(J.obj("role", "user", "parts", J.arr(J.obj("text", userPrompt)))), "generationConfig", J.obj("temperature", p.Temperature, "maxOutputTokens", 4096, "thinkingConfig", J.obj("thinkingBudget", 1024)))
 res := NET.post(endpoint, body, nil, 120) !! e => return LLMResult{LatencyMs:res.LatencyMs,ErrMsg:e.Error()}
 txt := J.str(res.Body, "candidates.0.content.parts.0.text")
 R txt == "" => LLMResult{LatencyMs:res.LatencyMs,ErrMsg:"risposta Gemini vuota"}
@@ -563,8 +563,14 @@ base = ? base == "" => "https://api.openai.com"
 endpoint := ? strings.HasSuffix(base, "/chat/completions") => base | strings.HasSuffix(base, "/v1") => base + "/chat/completions" | _ => base + "/v1/chat/completions"
 hdrs := ? apiKey != "" => NET.hdr("Authorization", "Bearer "+apiKey) | _ => map[string]string{}
 hdrs["x-opencode-session"] = ? strings.Contains(strings.ToLower(endpoint), "opencode.ai") => "ses_dens_eval_harness"
-body := J.obj("model", p.ModelId, "temperature", p.Temperature, "messages", J.arr(J.obj("role", "system", "content", sysPrompt), J.obj("role", "user", "content", userPrompt)))
-body["options"] = ? strings.Contains(strings.ToLower(endpoint), "11434") => J.obj("num_ctx", 8192)
+body := J.obj("model", p.ModelId, "temperature", p.Temperature, "max_tokens", 4096, "messages", J.arr(J.obj("role", "system", "content", sysPrompt), J.obj("role", "user", "content", userPrompt)))
+isOllama := strings.Contains(strings.ToLower(endpoint), "11434")
+if isOllama {
+	body["think"] = false
+	body["options"] = J.obj("num_ctx", 8192, "num_predict", 2048)
+} else {
+	body["reasoning_effort"] = "low"
+}
 res := NET.post(endpoint, body, hdrs, 240) !! e => return LLMResult{LatencyMs:res.LatencyMs,ErrMsg:e.Error()}
 txt := J.str(res.Body, "choices.0.message.content")
 R txt == "" => LLMResult{LatencyMs:res.LatencyMs,ErrMsg:"risposta OpenAI-compat vuota"}
@@ -607,7 +613,7 @@ for idx, raw := range strings.Split(code, "\n") {
 	if strings.HasPrefix(bare, "switch ") || bare == "switch {" {
 		errs += fmt.Sprintf("line %d: replaceable Go `switch` -> use Dens guard `R ? ...` or `x := ? ...`: %s", idx+1, ln)
 	}
-	if strings.Contains(bare, "go func") || strings.Contains(bare, "WaitGroup") || strings.Contains(bare, "make(chan") {
+	if strings.Contains(bare, "go func") || strings.Contains(bare, "WaitGroup") {
 		errs += fmt.Sprintf("line %d: manual Go concurrency -> use Dens `par(N) slice | fn`: %s", idx+1, ln)
 	}
 	if strings.HasPrefix(bare, "var ") {

@@ -1,5 +1,5 @@
 M eval
-I fmt,time
+I fmt,sync,sync/atomic,time
 
 F expectedChecksum(n:i)->i64{
   var sum int64
@@ -11,28 +11,72 @@ F expectedChecksum(n:i)->i64{
 }
 
 TEST hiddenProducerConsumer{
-  c0, s0 := runProducerConsumer(0, 10, 2, 4)
-  if c0 != 0 || s0 != 0 { t.Fatalf("zero producers got (%d,%d)", c0, s0) }
+  // 1. FIFO, backpressure & close/drain test
+  initQueue(2)
+  if !enqueue(10) || !enqueue(20) { t.Fatalf("initial enqueue failed") }
 
-  c1, s1 := runProducerConsumer(3, 0, 2, 4)
-  if c1 != 0 || s1 != 0 { t.Fatalf("zero items got (%d,%d)", c1, s1) }
+  pushDone := make(chan bool, 1)
+  go func() {
+    pushDone <- enqueue(30)
+  }()
 
-  c2, s2 := runProducerConsumer(4, 50, 3, 2)
-  want2 := expectedChecksum(200)
-  if c2 != 200 || s2 != want2 { t.Fatalf("small buf got (%d,%d) want (200,%d)", c2, s2, want2) }
+  v1, ok1 := dequeue()
+  v2, ok2 := dequeue()
+  v3, ok3 := dequeue()
+  if !ok1 || v1 != 10 || !ok2 || v2 != 20 || !ok3 || v3 != 30 {
+    t.Fatalf("FIFO got (%d,%v) (%d,%v) (%d,%v)", v1, ok1, v2, ok2, v3, ok3)
+  }
+  if !<-pushDone { t.Fatalf("blocked producer should return true") }
 
-  c3, s3 := runProducerConsumer(8, 100, 2, 4)
-  want3 := expectedChecksum(800)
-  if c3 != 800 || s3 != want3 { t.Fatalf("many prod got (%d,%d) want (800,%d)", c3, s3, want3) }
+  closeQueue()
+  closeQueue() // idempotent
+  if enqueue(40) { t.Fatalf("enqueue after close must return false") }
+  if v4, ok4 := dequeue(); ok4 || v4 != 0 {
+    t.Fatalf("dequeue after close/drain got (%d,%v) want (0,false)", v4, ok4)
+  }
 
-  c4, s4 := runProducerConsumer(2, 200, 8, 1)
-  want4 := expectedChecksum(400)
-  if c4 != 400 || s4 != want4 { t.Fatalf("buf=1 got (%d,%d) want (400,%d)", c4, s4, want4) }
-
+  // 2. High-contention 8P / 8C deterministic checksum stress (40,000 items)
+  initQueue(32)
   wantBench := expectedChecksum(40000)
   t0 := time.Now()
-  cb, sb := runProducerConsumer(8, 5000, 8, 32)
+  var pWg sync.WaitGroup
+  for p := 0; p < 8; p++ {
+    pWg.Add(1)
+    go func(pid int) {
+      defer pWg.Done()
+      base := int64(pid) * 5000
+      for k := 0; k < 5000; k++ {
+        if !enqueue(base + int64(k)) {
+          t.Errorf("enqueue failed while open")
+          return
+        }
+      }
+    }(p)
+  }
+  var cWg sync.WaitGroup
+  var totalCnt int64
+  var totalSum int64
+  for c := 0; c < 8; c++ {
+    cWg.Add(1)
+    go func() {
+      defer cWg.Done()
+      var lc, ls int64
+      for {
+        id, ok := dequeue()
+        if !ok { break }
+        lc++
+        ls += (id*31 + 17) % 100003
+      }
+      atomic.AddInt64(&totalCnt, lc)
+      atomic.AddInt64(&totalSum, ls)
+    }()
+  }
+  pWg.Wait()
+  closeQueue()
+  cWg.Wait()
   ms := float64(time.Since(t0).Microseconds()) / 1000.0
-  if cb != 40000 || sb != wantBench { t.Fatalf("bench got (%d,%d) want (40000,%d)", cb, sb, wantBench) }
+  if totalCnt != 40000 || totalSum != wantBench {
+    t.Fatalf("stress got (%d,%d) want (40000,%d)", totalCnt, totalSum, wantBench)
+  }
   fmt.Printf("RUNTIME_MS=%.3f\n", ms)
 }
