@@ -824,3 +824,40 @@ F collect(flag:b)->s {
 		t.Fatalf("emitted Go failed go/parser: %v\n%s", err, goCode)
 	}
 }
+
+func TestPipelineMatchArithmeticFloatSum(t *testing.T) {
+	src := `M main
+T Tx(currency:s, amount:f, status:s)
+
+F netSum(txs:[]Tx)->f {
+	R txs | ?(.status == "SETTLED") | @(? .currency == "EUR" => .amount*0.985 | _ => .amount*0.980) | sum
+}
+`
+	mod := &Module{}
+	diags := ParseFile("pipe_arith.dens", src, mod)
+	diags = append(diags, Check(mod)...)
+	if len(diags) != 0 {
+		for _, d := range diags {
+			t.Errorf("unexpected diag:\n%s", d.Format())
+		}
+		t.FailNow()
+	}
+	goCode, err := EmitFuncGo(mod.Funcs[0])
+	if err != nil {
+		t.Fatalf("EmitFuncGo failed: %v", err)
+	}
+	for _, want := range []string{"[]float64{}", "0.0", "float64"} {
+		if !strings.Contains(goCode, want) {
+			t.Errorf("expected %q in emitted Go:\n%s", want, goCode)
+		}
+	}
+	for _, bad := range []string{"any", "[]int"} {
+		if strings.Contains(goCode, bad) {
+			t.Errorf("unexpected %q fallback in emitted Go:\n%s", bad, goCode)
+		}
+	}
+	fset := token.NewFileSet()
+	if _, err := parser.ParseFile(fset, "pipe_arith.go", "package main\n"+goCode, 0); err != nil {
+		t.Fatalf("emitted Go failed go/parser: %v\n%s", err, goCode)
+	}
+}

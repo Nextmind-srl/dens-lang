@@ -557,8 +557,10 @@ func (c *checker) checkExpr(fn *FuncDecl, ex Expr, env map[string]string, canFai
 			elemType = strings.TrimPrefix(srcType, "[]")
 		}
 		e.ElemType = elemType
+		prevPipe, hadPrev := env["__pipe_elem__"]
 		for i := range e.Stages {
 			st := &e.Stages[i]
+			env["__pipe_elem__"] = elemType
 			if !validPipeOps[st.Op] {
 				c.err("E009", st.Span,
 					fmt.Sprintf("unknown pipeline stage %q", st.Op),
@@ -577,6 +579,11 @@ func (c *checker) checkExpr(fn *FuncDecl, ex Expr, env map[string]string, canFai
 			} else if st.Op == "sum" {
 				st.ProjType = elemType
 			}
+		}
+		if hadPrev {
+			env["__pipe_elem__"] = prevPipe
+		} else {
+			delete(env, "__pipe_elem__")
 		}
 	}
 }
@@ -777,6 +784,16 @@ func (c *checker) inferExprType(ex Expr, env map[string]string) string {
 		srcT := c.inferExprType(e.Source, env)
 		for _, st := range e.Stages {
 			switch st.Op {
+			case "@":
+				if st.ProjType != "" {
+					srcT = "[]" + st.ProjType
+				}
+			case "sum":
+				if st.ProjType != "" {
+					srcT = st.ProjType
+				} else {
+					srcT = "int"
+				}
 			case "first", "last":
 				srcT = strings.TrimPrefix(srcT, "[]")
 			case "count":
@@ -796,11 +813,17 @@ func (c *checker) inferExprType(ex Expr, env map[string]string) string {
 			return "bool"
 		}
 	case *BinaryExpr:
-		if e.Op == TokPlus {
+		if e.Op == TokPlus || e.Op == TokMinus || e.Op == TokStar || e.Op == TokSlash || e.Op == TokPercent {
 			lt := c.inferExprType(e.Left, env)
 			rt := c.inferExprType(e.Right, env)
-			if lt == "string" || rt == "string" {
+			if e.Op == TokPlus && (lt == "string" || rt == "string") {
 				return "string"
+			}
+			if lt == "float64" || rt == "float64" {
+				return "float64"
+			}
+			if lt == "int64" || rt == "int64" {
+				return "int64"
 			}
 			if lt != "" {
 				return lt
@@ -811,8 +834,13 @@ func (c *checker) inferExprType(ex Expr, env map[string]string) string {
 			return "bool"
 		}
 	case *FieldExpr:
+		recv := ""
 		if e.X != nil {
-			recv := strings.TrimPrefix(c.inferExprType(e.X, env), "*")
+			recv = strings.TrimPrefix(c.inferExprType(e.X, env), "*")
+		} else if pe := env["__pipe_elem__"]; pe != "" {
+			recv = strings.TrimPrefix(pe, "*")
+		}
+		if recv != "" {
 			if td, ok := c.types[recv]; ok {
 				want := toGoExported(e.Field)
 				for _, f := range td.Fields {
