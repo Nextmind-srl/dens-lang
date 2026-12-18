@@ -382,6 +382,10 @@ case "dens_native":
 return nativeRules
 case "dens_zero_shot":
 return densRules + densSpec
+case "dens_pure":
+pureDoc := readManualModule("pure")
+pureDoc = ? pureDoc == "" => densSpec
+return "Write ONLY production Dens (.dens) code for module `M eval` implementing the exact requested function signatures. Follow the Dens Language Reference below. Do NOT write `F main()` or `TEST` blocks. Output ONLY the code inside a single ```dens block.\n\n" + pureDoc
 case "dens_few_shot", "dens_legacy":
 return densRules + densSpec + fewShotDens
 case "dens_strict":
@@ -691,7 +695,7 @@ F executeEvalLifecycle(run:EvalRun,mdl:ProviderModel,task:HarnessTask,maxRetries
 tStart := time.Now()
 maxRetries = ? maxRetries < 1 => 1
 promptLang := run.TargetLang
-promptLang = ? strings.HasPrefix(promptLang, "dens_") && promptLang != "dens_strict" && strings.Contains(strings.ToLower(mdl.ModelId), "dens-coder") => "dens_native"
+promptLang = ? strings.HasPrefix(promptLang, "dens_") && promptLang != "dens_strict" && promptLang != "dens_pure" && strings.Contains(strings.ToLower(mdl.ModelId), "dens-coder") => "dens_native"
 taskSpec := readDensSpecForTask(task)
 taskSpec = ? taskSpec == "" => densSpec
 sysPrompt := buildSystemPrompt(promptLang, taskSpec)
