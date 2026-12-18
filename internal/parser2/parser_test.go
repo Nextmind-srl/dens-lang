@@ -654,3 +654,173 @@ F work(paths:[]s)->?s {
 		t.Fatalf("emitted Go failed go/parser: %v\n%s", err, goCode)
 	}
 }
+
+func TestNestedSliceAndMapTypes(t *testing.T) {
+	src := `M main
+
+F grid()->?[][]s {
+	R nil
+}
+
+F remap(m:map[s][]s)->[][]s {
+	R m["k"]
+}
+`
+	mod := &Module{}
+	diags := ParseFile("nested.dens", src, mod)
+	diags = append(diags, Check(mod)...)
+	if len(diags) != 0 {
+		for _, d := range diags {
+			t.Errorf("unexpected diag:\n%s", d.Format())
+		}
+		t.FailNow()
+	}
+	if len(mod.Funcs) != 2 {
+		t.Fatalf("expected 2 funcs, got %d", len(mod.Funcs))
+	}
+	go0, err := EmitFuncGo(mod.Funcs[0])
+	if err != nil {
+		t.Fatalf("EmitFuncGo grid failed: %v", err)
+	}
+	if !strings.Contains(go0, "func grid() ([][]string, error)") {
+		t.Errorf("unexpected grid signature:\n%s", go0)
+	}
+	go1, err := EmitFuncGo(mod.Funcs[1])
+	if err != nil {
+		t.Fatalf("EmitFuncGo remap failed: %v", err)
+	}
+	if !strings.Contains(go1, "func remap(m map[string][]string) [][]string") {
+		t.Errorf("unexpected remap signature:\n%s", go1)
+	}
+}
+
+func TestMultiLineFuncLitInvocation(t *testing.T) {
+	src := `M main
+I fmt
+
+F launch() {
+	go func() {
+		fmt.Println("ok")
+	}()
+}
+`
+	mod := &Module{}
+	diags := ParseFile("goroutine.dens", src, mod)
+	diags = append(diags, Check(mod)...)
+	if len(diags) != 0 {
+		for _, d := range diags {
+			t.Errorf("unexpected diag:\n%s", d.Format())
+		}
+		t.FailNow()
+	}
+	goCode, err := EmitFuncGo(mod.Funcs[0])
+	if err != nil {
+		t.Fatalf("EmitFuncGo failed: %v", err)
+	}
+	if !strings.Contains(goCode, "}()") {
+		t.Errorf("expected multiline func lit call }() in emitted Go:\n%s", goCode)
+	}
+	fset := token.NewFileSet()
+	if _, err := parser.ParseFile(fset, "goroutine.go", "package main\n"+goCode, 0); err != nil {
+		t.Fatalf("emitted Go failed go/parser: %v\n%s", err, goCode)
+	}
+}
+
+func TestConditionalTupleReturn(t *testing.T) {
+	src := `M main
+
+F split(x:s)->(s, i, error) {
+	R x == "" => "", 0, nil
+	R x, len(x), nil
+}
+`
+	mod := &Module{}
+	diags := ParseFile("cond_tuple.dens", src, mod)
+	diags = append(diags, Check(mod)...)
+	if len(diags) != 0 {
+		for _, d := range diags {
+			t.Errorf("unexpected diag:\n%s", d.Format())
+		}
+		t.FailNow()
+	}
+	goCode, err := EmitFuncGo(mod.Funcs[0])
+	if err != nil {
+		t.Fatalf("EmitFuncGo failed: %v", err)
+	}
+	if !strings.Contains(goCode, `return "", 0, nil`) {
+		t.Errorf("expected conditional tuple return in emitted Go:\n%s", goCode)
+	}
+	fset := token.NewFileSet()
+	if _, err := parser.ParseFile(fset, "cond_tuple.go", "package main\n"+goCode, 0); err != nil {
+		t.Fatalf("emitted Go failed go/parser: %v\n%s", err, goCode)
+	}
+}
+
+func TestStructEmptyLitSliceAppendAndTypedMatch(t *testing.T) {
+	src := `M main
+
+T Item(title:s)
+T Box(items:[]Item)
+type Level string
+const (
+	LvlInfo Level = "INFO"
+	LvlWarn Level = "WARN"
+)
+
+F collect(flag:b)->s {
+	seen := make(map[string]struct{})
+	seen["k"] = struct{}{}
+	xs := make([]Item, 0, 8)
+	xs += Item{Title: "a"}
+	var ys []Item
+	ys += Item{Title: "b"}
+	getBox := func(k string) *Box {
+		R &Box{}
+	}
+	b := getBox("x")
+	b.Items += Item{Title: "c"}
+	lv := ? flag => LvlInfo | _ => LvlWarn
+	_ = lv
+	find := func(k string) (*Item, bool) {
+		R &Item{Title: "found"}, true
+	}
+	it, ok := find("a")
+	name := ? ok => it.Title | _ => "none"
+	_ = xs
+	_ = ys
+	R name
+}
+`
+	mod := &Module{}
+	diags := ParseFile("infer.dens", src, mod)
+	diags = append(diags, Check(mod)...)
+	if len(diags) != 0 {
+		for _, d := range diags {
+			t.Errorf("unexpected diag:\n%s", d.Format())
+		}
+		t.FailNow()
+	}
+	goCode, err := EmitFuncGo(mod.Funcs[0])
+	if err != nil {
+		t.Fatalf("EmitFuncGo failed: %v", err)
+	}
+	for _, want := range []string{
+		`seen["k"] = struct{}{}`,
+		`xs = append(xs, Item{Title: "a"})`,
+		`ys = append(ys, Item{Title: "b"})`,
+		`b.Items = append(b.Items, Item{Title: "c"})`,
+		`Level`,
+		`string`,
+	} {
+		if !strings.Contains(goCode, want) {
+			t.Errorf("expected %q in emitted Go:\n%s", want, goCode)
+		}
+	}
+	if strings.Contains(goCode, " any\n") {
+		t.Errorf("unexpected 'any' fallback in MatchExpr emission:\n%s", goCode)
+	}
+	fset := token.NewFileSet()
+	if _, err := parser.ParseFile(fset, "infer.go", "package main\n"+goCode, 0); err != nil {
+		t.Fatalf("emitted Go failed go/parser: %v\n%s", err, goCode)
+	}
+}

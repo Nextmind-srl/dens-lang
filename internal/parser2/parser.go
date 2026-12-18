@@ -142,6 +142,8 @@ func (p *Parser) parseTopLevel(mod *Module) {
 			if vd := p.parseVarDecl(); vd != nil {
 				mod.Vars = append(mod.Vars, vd)
 			}
+		case "const":
+			p.parseConstDecl(mod)
 		case "F":
 			if fn := p.parseFuncDecl(); fn != nil {
 				mod.Funcs = append(mod.Funcs, fn)
@@ -355,6 +357,50 @@ func (p *Parser) parseVarDecl() *VarDecl {
 	return vd
 }
 
+func (p *Parser) parseConstDecl(mod *Module) {
+	p.next() // const
+	if p.cur().Kind == TokLParen {
+		p.next() // (
+		lastType := ""
+		for p.cur().Kind != TokRParen && p.cur().Kind != TokEOF {
+			p.skipNewlines()
+			if p.cur().Kind == TokRParen || p.cur().Kind == TokEOF {
+				break
+			}
+			if p.cur().Kind == TokIdent {
+				nTok := p.next()
+				typ := ""
+				if p.cur().Kind != TokEq && p.cur().Kind != TokNewline && p.cur().Kind != TokEOF {
+					typ = p.readTypeExpr()
+					if typ != "" {
+						lastType = typ
+					}
+				} else if lastType != "" && p.cur().Kind == TokNewline {
+					typ = lastType
+				}
+				if typ != "" {
+					mod.Consts = append(mod.Consts, &VarDecl{Name: nTok.Lit, Type: typ, Span: nTok.Span})
+				}
+			}
+			p.skipToEOL()
+		}
+		if p.cur().Kind == TokRParen {
+			p.next()
+		}
+		return
+	}
+	if p.cur().Kind == TokIdent {
+		nTok := p.next()
+		if p.cur().Kind != TokEq && p.cur().Kind != TokNewline && p.cur().Kind != TokEOF {
+			typ := p.readTypeExpr()
+			if typ != "" {
+				mod.Consts = append(mod.Consts, &VarDecl{Name: nTok.Lit, Type: typ, Span: nTok.Span})
+			}
+		}
+	}
+	p.skipToEOL()
+}
+
 func (p *Parser) readTypeExpr() string {
 	var b strings.Builder
 	for {
@@ -419,9 +465,15 @@ func (p *Parser) readTypeExpr() string {
 		if nxt.Kind == TokLBrace && !(b.String() == "?" && p.peek(1).Kind == TokIdent && p.peek(2).Kind == TokColon) {
 			return b.String()
 		}
-		// Stop before validation `[...]` on a field decl (when type already has an ident, not `?`, `*`, `...`, `map`)
-		if nxt.Kind == TokLBrack && b.Len() > 0 && b.String() != "?" && b.String() != "*" && b.String() != "..." && !strings.HasSuffix(b.String(), "map") {
-			return b.String()
+		// Stop before validation `[...]` on a field decl (when type already has an ident, not `?`, `*`, `...`, `map`, `]`)
+		cur := b.String()
+		if nxt.Kind == TokLBrack && len(cur) > 0 &&
+			!strings.HasSuffix(cur, "?") &&
+			!strings.HasSuffix(cur, "*") &&
+			!strings.HasSuffix(cur, "...") &&
+			!strings.HasSuffix(cur, "map") &&
+			!strings.HasSuffix(cur, "]") {
+			return cur
 		}
 	}
 }
@@ -645,8 +697,18 @@ func (p *Parser) parseReturnStmt() *ReturnStmt {
 	first := p.parseExpr(0)
 	if p.cur().Kind == TokFatArrow {
 		p.next()
+		if p.cur().Kind == TokNewline || p.cur().Kind == TokRBrace || p.cur().Kind == TokEOF {
+			return &ReturnStmt{Cond: first, Span: start.Span}
+		}
 		val := p.parseExpr(0)
-		return &ReturnStmt{Cond: first, Value: val, Span: start.Span}
+		var extras []Expr
+		for p.cur().Kind == TokComma {
+			p.next()
+			if ex := p.parseExpr(0); ex != nil {
+				extras = append(extras, ex)
+			}
+		}
+		return &ReturnStmt{Cond: first, Value: val, Values: extras, Span: start.Span}
 	}
 	// Capture extra tuple return values if any (`R a, b`)
 	var extras []Expr
@@ -856,18 +918,18 @@ func (p *Parser) parseExpr(minPrec int) Expr {
 				continue
 			}
 		case TokLParen:
-			if t.Span.Line == left.GetSpan().Line {
+			if t.Span.Line == p.peek(-1).Span.Line {
 				left = p.parseCall(left)
 				continue
 			}
 		case TokLBrack:
-			if t.Span.Line == left.GetSpan().Line {
+			if t.Span.Line == p.peek(-1).Span.Line {
 				left = p.parseIndex(left)
 				continue
 			}
 		case TokBangBang:
 			// Inline catch: `expr !! e => handler` (supports statement handlers like `continue`, `return ...`, `{ ... }`)
-			if t.Span.Line == left.GetSpan().Line {
+			if t.Span.Line == p.peek(-1).Span.Line {
 				opTok := p.next()
 				errVar := "err"
 				if p.cur().Kind == TokIdent {
@@ -891,7 +953,7 @@ func (p *Parser) parseExpr(minPrec int) Expr {
 			}
 		case TokBang:
 			// Error propagation `expr!` (only if immediately after expr on same line, not `!=`)
-			if t.Span.Line == left.GetSpan().Line {
+			if t.Span.Line == p.peek(-1).Span.Line {
 				bTok := p.next()
 				left = &BangExpr{X: left, Span: bTok.Span}
 				continue
@@ -957,6 +1019,14 @@ func (p *Parser) parsePrefix() Expr {
 				return p.parseCompLit(mt.String(), start.Span)
 			}
 			return &IdentExpr{Name: mt.String(), Span: start.Span}
+		}
+		if t.Lit == "struct" && p.peek(1).Kind == TokLBrace {
+			start := p.next()
+			def := "struct" + p.readBalancedRaw(TokLBrace, TokRBrace)
+			if p.cur().Kind == TokLBrace {
+				return p.parseCompLit(def, start.Span)
+			}
+			return &IdentExpr{Name: def, Span: start.Span}
 		}
 		if t.Lit == "func" && p.peek(1).Kind == TokLParen {
 			start := p.next()

@@ -88,6 +88,11 @@ func goTypeName(t string) string {
 	if strings.HasPrefix(t, "[]") {
 		return "[]" + goTypeName(strings.TrimPrefix(t, "[]"))
 	}
+	if strings.HasPrefix(t, "map[") {
+		if idx := strings.IndexByte(t, ']'); idx > 4 {
+			return fmt.Sprintf("map[%s]%s", goTypeName(t[4:idx]), goTypeName(t[idx+1:]))
+		}
+	}
 	if strings.HasPrefix(t, "*") {
 		return "*" + goTypeName(strings.TrimPrefix(t, "*"))
 	}

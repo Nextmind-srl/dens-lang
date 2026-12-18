@@ -10,6 +10,7 @@ type Module struct {
 	Stores          []*StoreDecl
 	Routes          []*HTTPRoute
 	Vars            []*VarDecl
+	Consts          []*VarDecl
 	Funcs           []*FuncDecl
 	Tests           []*TestDecl
 	Sources         map[string][]string // file -> source lines for Nim-style snippets

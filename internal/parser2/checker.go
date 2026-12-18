@@ -31,6 +31,11 @@ func Check(mod *Module) []Diagnostic {
 	for _, vd := range mod.Vars {
 		c.vars[vd.Name] = normalizeType(vd.Type)
 	}
+	for _, cd := range mod.Consts {
+		if cd.Type != "" {
+			c.vars[cd.Name] = normalizeType(cd.Type)
+		}
+	}
 	// Step 4: E017 validate T(...) field types against built-ins, declared T, and declared FSMs
 	for _, td := range mod.Types {
 		for _, f := range td.Fields {
@@ -351,6 +356,20 @@ func (c *checker) checkStmts(fn *FuncDecl, stmts []Stmt, env map[string]string, 
 					}
 				}
 			}
+		case *RawStmt:
+			if trimmed := strings.TrimSpace(s.Code); strings.HasPrefix(trimmed, "var ") {
+				rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "var "))
+				if eq := strings.IndexByte(rest, '='); eq >= 0 {
+					rest = strings.TrimSpace(rest[:eq])
+				}
+				fields := strings.Fields(rest)
+				if len(fields) >= 2 {
+					typ := compactTypeSpaces(strings.Join(fields[1:], " "))
+					if typ != "" {
+						env[fields[0]] = normalizeType(typ)
+					}
+				}
+			}
 		case *AssignStmt:
 			for _, r := range s.Right {
 				c.checkExpr(fn, r, env, canFail, "")
@@ -360,8 +379,23 @@ func (c *checker) checkStmts(fn *FuncDecl, stmts []Stmt, env map[string]string, 
 			}
 			if s.Op == TokDefine && len(s.Left) == 1 && len(s.Right) == 1 {
 				if id, ok := s.Left[0].(*IdentExpr); ok {
-					if inferred := c.inferExprType(s.Right[0], env); inferred != "" {
+					if fl, ok := s.Right[0].(*FuncLitExpr); ok {
+						if ret := funcLitReturnType(fl.Sig); ret != "" {
+							env[id.Name] = "func->" + ret
+						}
+					} else if inferred := c.inferExprType(s.Right[0], env); inferred != "" {
 						env[id.Name] = inferred
+					}
+				}
+			} else if s.Op == TokDefine && len(s.Left) > 1 && len(s.Right) == 1 {
+				if inferred := c.inferExprType(s.Right[0], env); strings.HasPrefix(inferred, "(") && strings.HasSuffix(inferred, ")") {
+					parts := splitTupleTypes(inferred)
+					for i, l := range s.Left {
+						if i < len(parts) {
+							if id, ok := l.(*IdentExpr); ok && id.Name != "_" && parts[i] != "" {
+								env[id.Name] = normalizeType(parts[i])
+							}
+						}
 					}
 				}
 			}
@@ -369,6 +403,14 @@ func (c *checker) checkStmts(fn *FuncDecl, stmts []Stmt, env map[string]string, 
 				lhsType := c.inferExprType(s.Left[0], env)
 				if strings.HasPrefix(lhsType, "[]") {
 					s.IsSliceAppend = true
+				} else if lhsType == "" && len(s.Right) == 1 {
+					if _, isComp := s.Right[0].(*CompLitExpr); isComp {
+						s.IsSliceAppend = true
+					} else if rt := strings.TrimPrefix(c.inferExprType(s.Right[0], env), "*"); rt != "" {
+						if _, ok := c.types[rt]; ok {
+							s.IsSliceAppend = true
+						}
+					}
 				}
 			}
 		case *BlockStmt:
@@ -395,6 +437,9 @@ func (c *checker) checkStmts(fn *FuncDecl, stmts []Stmt, env map[string]string, 
 			child := map[string]string{}
 			for k, v := range env {
 				child[k] = v
+			}
+			if s.Kind == "for" && strings.Contains(s.HeaderRaw, ":= range ") {
+				c.bindRangeLoopVars(s.HeaderRaw, child)
 			}
 			c.checkStmts(fn, s.Stmts, child, canFail)
 			if len(s.ElseStmts) > 0 {
@@ -495,6 +540,15 @@ func (c *checker) checkExpr(fn *FuncDecl, ex Expr, env map[string]string, canFai
 		c.checkExpr(fn, e.Handler, env, canFail, pipeElemType)
 	case *LambdaExpr:
 		c.checkExpr(fn, e.Body, env, canFail, pipeElemType)
+	case *FuncLitExpr:
+		child := map[string]string{}
+		for k, v := range env {
+			child[k] = v
+		}
+		for k, v := range parseFuncLitParams(e.Sig) {
+			child[k] = v
+		}
+		c.checkStmts(&FuncDecl{Name: "closure", Return: funcLitReturnType(e.Sig)}, e.Body, child, false)
 	case *PipeExpr:
 		c.checkExpr(fn, e.Source, env, canFail, pipeElemType)
 		srcType := c.inferExprType(e.Source, env)
@@ -730,6 +784,17 @@ func (c *checker) inferExprType(ex Expr, env map[string]string) string {
 			}
 		}
 		return srcT
+	case *UnaryExpr:
+		switch e.Op {
+		case TokAmp:
+			if t := c.inferExprType(e.X, env); t != "" {
+				return "*" + t
+			}
+		case TokStar:
+			return strings.TrimPrefix(c.inferExprType(e.X, env), "*")
+		case TokBang:
+			return "bool"
+		}
 	case *BinaryExpr:
 		if e.Op == TokPlus {
 			lt := c.inferExprType(e.Left, env)
@@ -759,6 +824,27 @@ func (c *checker) inferExprType(ex Expr, env map[string]string) string {
 		}
 	case *CallExpr:
 		if id, ok := e.Fun.(*IdentExpr); ok {
+			switch id.Name {
+			case "make":
+				if len(e.Args) >= 1 {
+					if aid, ok := e.Args[0].(*IdentExpr); ok {
+						return normalizeType(aid.Name)
+					}
+				}
+			case "append":
+				if len(e.Args) >= 1 {
+					return c.inferExprType(e.Args[0], env)
+				}
+			case "len", "cap":
+				return "int"
+			case "string":
+				return "string"
+			case "int", "int64", "float64":
+				return id.Name
+			}
+			if ft := env[id.Name]; strings.HasPrefix(ft, "func->") {
+				return strings.TrimPrefix(ft, "func->")
+			}
 			// User-defined F
 			if fn, ok := c.funcs[id.Name]; ok {
 				return normalizeType(fn.Return)
@@ -862,4 +948,185 @@ func suggestErrRet(ret string) string {
 		return "any"
 	}
 	return ret
+}
+
+func compactTypeSpaces(t string) string {
+	t = strings.TrimSpace(t)
+	for _, pair := range [][2]string{
+		{"* ", "*"}, {"( ", "("}, {" )", ")"}, {" ,", ","}, {", ", ","},
+		{"[ ", "["}, {" ]", "]"}, {"] ", "]"}, {" ?", "?"}, {"? ", "?"},
+	} {
+		for strings.Contains(t, pair[0]) {
+			t = strings.ReplaceAll(t, pair[0], pair[1])
+		}
+	}
+	return strings.ReplaceAll(t, ",", ", ")
+}
+
+func funcLitReturnType(sig string) string {
+	open := strings.IndexByte(sig, '(')
+	if open < 0 {
+		return ""
+	}
+	depth := 0
+	closeIdx := -1
+	for i := open; i < len(sig); i++ {
+		if sig[i] == '(' {
+			depth++
+		} else if sig[i] == ')' {
+			depth--
+			if depth == 0 {
+				closeIdx = i
+				break
+			}
+		}
+	}
+	if closeIdx < 0 || closeIdx+1 >= len(sig) {
+		return ""
+	}
+	return compactTypeSpaces(sig[closeIdx+1:])
+}
+
+func parseFuncLitParams(sig string) map[string]string {
+	out := map[string]string{}
+	open := strings.IndexByte(sig, '(')
+	if open < 0 {
+		return out
+	}
+	depth := 0
+	closeIdx := -1
+	for i := open; i < len(sig); i++ {
+		if sig[i] == '(' {
+			depth++
+		} else if sig[i] == ')' {
+			depth--
+			if depth == 0 {
+				closeIdx = i
+				break
+			}
+		}
+	}
+	if closeIdx <= open+1 {
+		return out
+	}
+	inner := sig[open+1 : closeIdx]
+	groups := splitTopLevelComma(inner)
+	var pending []string
+	for _, g := range groups {
+		g = compactTypeSpaces(g)
+		if g == "" {
+			continue
+		}
+		if colon := strings.IndexByte(g, ':'); colon > 0 {
+			name := strings.TrimSpace(g[:colon])
+			typ := normalizeType(strings.TrimSpace(g[colon+1:]))
+			out[name] = typ
+			continue
+		}
+		fields := strings.Fields(g)
+		if len(fields) == 1 {
+			pending = append(pending, fields[0])
+		} else if len(fields) >= 2 {
+			typ := normalizeType(strings.Join(fields[1:], " "))
+			out[fields[0]] = typ
+			for _, p := range pending {
+				out[p] = typ
+			}
+			pending = nil
+		}
+	}
+	return out
+}
+
+func splitTopLevelComma(s string) []string {
+	var parts []string
+	depth := 0
+	start := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				parts = append(parts, strings.TrimSpace(s[start:i]))
+				start = i + 1
+			}
+		}
+	}
+	parts = append(parts, strings.TrimSpace(s[start:]))
+	return parts
+}
+
+func splitTupleTypes(ret string) []string {
+	ret = strings.TrimSpace(ret)
+	if strings.HasPrefix(ret, "(") && strings.HasSuffix(ret, ")") {
+		return splitTopLevelComma(ret[1 : len(ret)-1])
+	}
+	return nil
+}
+
+func (c *checker) bindRangeLoopVars(headerRaw string, env map[string]string) {
+	idx := strings.Index(headerRaw, ":= range ")
+	if idx < 0 {
+		return
+	}
+	lhs := strings.TrimSpace(headerRaw[:idx])
+	iterRaw := strings.ReplaceAll(strings.TrimSpace(headerRaw[idx+len(":= range "):]), " ", "")
+	iterType := c.resolveIdentOrFieldChain(iterRaw, env)
+	if iterType == "" {
+		return
+	}
+	vars := splitTopLevelComma(lhs)
+	if strings.HasPrefix(iterType, "[]") {
+		elem := strings.TrimPrefix(iterType, "[]")
+		if len(vars) >= 1 && vars[0] != "_" && vars[0] != "" {
+			env[vars[0]] = "int"
+		}
+		if len(vars) >= 2 && vars[1] != "_" && vars[1] != "" {
+			env[vars[1]] = elem
+		}
+	} else if strings.HasPrefix(iterType, "map[") {
+		if rb := strings.IndexByte(iterType, ']'); rb > 4 && rb+1 < len(iterType) {
+			kType := normalizeType(iterType[4:rb])
+			vType := normalizeType(iterType[rb+1:])
+			if len(vars) >= 1 && vars[0] != "_" && vars[0] != "" {
+				env[vars[0]] = kType
+			}
+			if len(vars) >= 2 && vars[1] != "_" && vars[1] != "" {
+				env[vars[1]] = vType
+			}
+		}
+	}
+}
+
+func (c *checker) resolveIdentOrFieldChain(chain string, env map[string]string) string {
+	parts := strings.Split(chain, ".")
+	if len(parts) == 0 || parts[0] == "" {
+		return ""
+	}
+	cur := env[parts[0]]
+	for _, field := range parts[1:] {
+		if cur == "" {
+			return ""
+		}
+		recv := strings.TrimPrefix(cur, "*")
+		td, ok := c.types[recv]
+		if !ok {
+			return ""
+		}
+		want := toGoExported(field)
+		found := ""
+		for _, f := range td.Fields {
+			if strings.EqualFold(f.Name, field) || strings.EqualFold(toGoExported(f.Name), want) {
+				found = normalizeType(f.Type)
+				break
+			}
+		}
+		cur = found
+	}
+	return cur
 }
