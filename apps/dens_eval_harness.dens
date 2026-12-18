@@ -311,10 +311,10 @@ R strings.Join(ops, ",")
 }
 
 F isReplaceableGo(bare:s)->b{
-R strings.HasPrefix(bare, "if ") || strings.HasPrefix(bare, "} else") || strings.HasPrefix(bare, "else") || strings.HasPrefix(bare, "switch") || strings.HasPrefix(bare, "case ") || strings.HasPrefix(bare, "default:") || strings.HasPrefix(bare, "return") || strings.HasPrefix(bare, "go ") || strings.HasPrefix(bare, "defer ") || strings.HasPrefix(bare, "select") || strings.HasPrefix(bare, "var ") || strings.Contains(bare, "errors.New(") || strings.Contains(bare, "append(") || strings.Contains(bare, "make(chan") || strings.Contains(bare, "sync.") || strings.Contains(bare, "<-")
+R strings.HasPrefix(bare, "if ") || strings.HasPrefix(bare, "} else") || strings.HasPrefix(bare, "else") || strings.HasPrefix(bare, "switch") || strings.HasPrefix(bare, "case ") || strings.HasPrefix(bare, "default:") || strings.HasPrefix(bare, "return") || strings.HasPrefix(bare, "go ") || strings.HasPrefix(bare, "select") || strings.HasPrefix(bare, "var ") || strings.Contains(bare, "errors.New(") || strings.Contains(bare, "append(")
 }
 
-// % Dens = Dens-construct lines / (Dens + plain-Go logic lines). `for` loops are allowed in Dens, so they count as Dens. Plain assignments, calls and `x++` are neutral (no Dens alternative). Only Go that has a Dens construct counts as Go: `if`/`else`/`switch`, `return`, `errors.New`, explicit `append`, `go`/`defer`/`sync`/chan, `var`. Declarations (M,T,F,FSM,VAR...) and bare `R x` are neutral.
+// % Dens = Dens-construct lines / (Dens + plain-Go logic lines). `for` loops, `defer`, `sync.`, and channels are counted as neutral/allowed until higher-level macros exist. Only Go that has a Dens construct counts as Go: `if`/`else`/`switch`, `return`, `errors.New`, explicit `append`, `go`/`select`, `var`. Declarations (M,T,F,FSM,VAR...) and bare `R x` are neutral.
 F densLineKind(ln:s,slices:{s:b})->i{
 R ln == "" || ln == "}" || strings.HasPrefix(ln, "//") => 0
 bare := reOpStrLit.ReplaceAllString(ln, `""`)
