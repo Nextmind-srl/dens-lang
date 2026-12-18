@@ -563,7 +563,7 @@ base = ? base == "" => "https://api.openai.com"
 endpoint := ? strings.HasSuffix(base, "/chat/completions") => base | strings.HasSuffix(base, "/v1") => base + "/chat/completions" | _ => base + "/v1/chat/completions"
 hdrs := ? apiKey != "" => NET.hdr("Authorization", "Bearer "+apiKey) | _ => map[string]string{}
 hdrs["x-opencode-session"] = ? strings.Contains(strings.ToLower(endpoint), "opencode.ai") => "ses_dens_eval_harness"
-body := J.obj("model", p.ModelId, "temperature", p.Temperature, "max_tokens", 4096, "messages", J.arr(J.obj("role", "system", "content", sysPrompt), J.obj("role", "user", "content", userPrompt)))
+body := J.obj("model", p.ModelId, "temperature", p.Temperature, "max_tokens", 8192, "messages", J.arr(J.obj("role", "system", "content", sysPrompt), J.obj("role", "user", "content", userPrompt)))
 isOllama := strings.Contains(strings.ToLower(endpoint), "11434")
 if isOllama {
 	body["think"] = false
@@ -573,7 +573,11 @@ if isOllama {
 }
 res := NET.post(endpoint, body, hdrs, 240) !! e => return LLMResult{LatencyMs:res.LatencyMs,ErrMsg:e.Error()}
 txt := J.str(res.Body, "choices.0.message.content")
-R txt == "" => LLMResult{LatencyMs:res.LatencyMs,ErrMsg:"risposta OpenAI-compat vuota"}
+if txt == "" {
+	fr := J.str(res.Body, "choices.0.finish_reason")
+	em := J.str(res.Body, "error.message")
+	R LLMResult{LatencyMs:res.LatencyMs,ErrMsg:"risposta OpenAI-compat vuota (finish_reason=" + fr + " err=" + em + ")"}
+}
 pt := J.int(res.Body, "usage.prompt_tokens")
 ct := J.int(res.Body, "usage.completion_tokens")
 tot := J.int(res.Body, "usage.total_tokens")
