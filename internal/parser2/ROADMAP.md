@@ -92,10 +92,14 @@ Breakdown of the **223 / 223** real functions emitted from AST and validated by 
   - Official RealWorld (Conduit) Bruno suite on `examples/realworld`: **157 / 157 PASS** (13/13 folders).
   - Schemathesis v4.36.1 (`--checks all`) on `examples/order_fulfillment`: **975 / 975 PASS**, 0 failures.
   - Schemathesis v4.36.1 (`--checks all`) on `examples/petstore`: **1,306 / 1,306 PASS**, 0 failures.
+- **Local-LLM diagnostic benchmark (`benchmarks/parser_v2_diag/RESULTS.md`):** controlled 5-task repair benchmark on local `qwen2.5-coder:14b` (`temp=0.0`, max 4 cycles):
+  - `parser-v2` beat `--legacy` on avg cycles (**2.20 vs 2.40**), total tokens (**1,270 vs 1,416, −10.3%**), and time (**145.6s vs 163.4s**), passing `T3` in 1 cycle (−51% tokens) and `T5` (nested `??` + pipeline in call arg) in 1 cycle where `--legacy` failed all 4 cycles (588 tokens).
+  - Also revealed an actionable 14B failure cluster (`T1`): an ambiguous second clause in the `E002` hint nudged the 14B model to write uppercase `IF err != nil`.
+- **DB matrix compilation check:** `examples/db_matrix/postgres`, `mysql`, and `redis` all pass `dens check` and transpile cleanly with `parser-v2` (added `d`, `ts`, `dt`, `uuid`, `json` built-ins to `E017`). Live execution against Docker containers pending Docker Desktop startup.
 - **Remaining before merging `parser-v2` → `main` as `v1.0.0`:**
-  1. Re-run Docker DB matrix (`Postgres 14/16`, `MySQL 9.7`, `Redis 8`) once Docker Desktop is running.
-  2. Add every regression case from GitHub Issue #1 as a `parser_test.go` test.
-  3. Run local-model (14B–27B) retry/token comparison (`v0.9.0-rc.8` vs `v1.0`).
+  1. Re-run live Docker DB matrix (`Postgres 14/16`, `MySQL 9.7`, `Redis 8`) once Docker Desktop is running.
+  2. Tighten `E002` hint + add uppercase `IF`/`FOR` diagnostic from the 14B benchmark finding.
+  3. Add any regression cases from GitHub Issue #1, update `README.md`, cross-compile `v1.0.0` binaries in `dist/`, and merge `parser-v2` → `main`.
 
 ---
 

@@ -78,6 +78,7 @@ type checker struct {
 
 var builtinFieldTypes = map[string]bool{
 	"s": true, "i": true, "i64": true, "f": true, "b": true, "money": true, "any": true,
+	"d": true, "ts": true, "dt": true, "uuid": true, "json": true,
 	"string": true, "int": true, "int64": true, "int32": true, "uint": true, "uint64": true,
 	"float64": true, "float32": true, "bool": true, "byte": true, "rune": true, "error": true,
 	"ReqCtx": true, "time.Time": true, "time.Duration": true,
