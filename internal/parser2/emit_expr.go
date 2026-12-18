@@ -28,6 +28,13 @@ func EmitFuncGo(fn *FuncDecl) (string, error) {
 	for _, st := range fn.Body {
 		e.emitStmt(&out, st)
 	}
+	if fn.Return == "?" {
+		if len(fn.Body) == 0 {
+			out.WriteString("\treturn nil\n")
+		} else if _, isRet := fn.Body[len(fn.Body)-1].(*ReturnStmt); !isRet {
+			out.WriteString("\treturn nil\n")
+		}
+	}
 	out.WriteString("}\n")
 	formatted, err := format.Source([]byte(out.String()))
 	if err != nil {
@@ -427,6 +434,11 @@ func (e *emitter) emitExpr(out *strings.Builder, ex Expr, itemVar string) string
 		for _, a := range x.Args {
 			args = append(args, e.emitExpr(out, a, itemVar))
 		}
+		if fn == "make" && len(args) >= 1 {
+			args[0] = goTypeName(args[0])
+		} else if len(args) == 1 && (fn == "i64" || fn == "money") {
+			fn = "int64"
+		}
 		return fmt.Sprintf("%s(%s)", fn, strings.Join(args, ", "))
 	case *CompLitExpr:
 		var elems []string
@@ -437,7 +449,7 @@ func (e *emitter) emitExpr(out *strings.Builder, ex Expr, itemVar string) string
 				elems = append(elems, e.emitExpr(out, el.Val, itemVar))
 			}
 		}
-		return fmt.Sprintf("%s{%s}", x.TypeName, strings.Join(elems, ", "))
+		return fmt.Sprintf("%s{%s}", goTypeName(x.TypeName), strings.Join(elems, ", "))
 
 	case *BangExpr:
 		v := e.nextTmp("v")

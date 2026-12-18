@@ -80,6 +80,13 @@ func goType(t string) (string, bool) {
 		inner, _ := goType(t[1:])
 		return "*" + inner, isErr
 	}
+	if strings.HasPrefix(t, "map[") {
+		if idx := strings.IndexByte(t, ']'); idx > 4 {
+			kt, _ := goType(t[4:idx])
+			vt, _ := goType(t[idx+1:])
+			return "map[" + kt + "]" + vt, isErr
+		}
+	}
 	if strings.HasPrefix(t, "{") && strings.HasSuffix(t, "}") {
 		kv := strings.SplitN(t[1:len(t)-1], ":", 2)
 		if len(kv) == 2 {

@@ -895,3 +895,47 @@ F pipeChan(bufSize:i)->i64 {
 		t.Fatalf("emitted Go failed go/parser: %v\n%s", err, goCode)
 	}
 }
+
+func TestPureDensTypesInMakeCastAndVoidErrReturn(t *testing.T) {
+	src := `M main
+
+F save(cap:i, x:i)->? {
+	FAIL x < 0 "neg"
+	buf := make([]i64, cap)
+	m := make(map[s]i64)
+	m["k"] = i64(0)
+	a := []i64{1}
+	b := map[s]i64{}
+	_, _, _, _ = buf, m, a, b
+}
+`
+	mod := &Module{}
+	diags := ParseFile("pure_types.dens", src, mod)
+	diags = append(diags, Check(mod)...)
+	if len(diags) != 0 {
+		for _, d := range diags {
+			t.Errorf("unexpected diag:\n%s", d.Format())
+		}
+		t.FailNow()
+	}
+	goCode, err := EmitFuncGo(mod.Funcs[0])
+	if err != nil {
+		t.Fatalf("EmitFuncGo failed: %v", err)
+	}
+	for _, want := range []string{
+		"make([]int64, cap)",
+		"make(map[string]int64)",
+		"int64(0)",
+		"[]int64{1}",
+		"map[string]int64{}",
+		"return nil",
+	} {
+		if !strings.Contains(goCode, want) {
+			t.Errorf("expected %q in emitted Go:\n%s", want, goCode)
+		}
+	}
+	fset := token.NewFileSet()
+	if _, err := parser.ParseFile(fset, "pure_types.go", "package main\n"+goCode, 0); err != nil {
+		t.Fatalf("emitted Go failed go/parser: %v\n%s", err, goCode)
+	}
+}
