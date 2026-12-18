@@ -544,6 +544,10 @@ func (p *Parser) parseStmt() Stmt {
 			}
 		case "if", "for", "switch":
 			return p.parseControlBlock(t.Lit)
+		case "loop":
+			if p.peek(1).Kind == TokLParen {
+				return p.parseLoopStmt()
+			}
 		case "IF", "FOR", "SWITCH":
 			lower := strings.ToLower(t.Lit)
 			hint := fmt.Sprintf("use lowercase `%s`", lower)
@@ -862,19 +866,27 @@ func (p *Parser) parseExpr(minPrec int) Expr {
 				continue
 			}
 		case TokBangBang:
-			// Inline catch: `expr !! e => handler`
+			// Inline catch: `expr !! e => handler` (supports statement handlers like `continue`, `return ...`, `{ ... }`)
 			if t.Span.Line == left.GetSpan().Line {
 				opTok := p.next()
 				errVar := "err"
 				if p.cur().Kind == TokIdent {
 					errVar = p.next().Lit
 				}
-				var handler Expr
+				var handlerRaw string
 				if p.cur().Kind == TokFatArrow {
 					p.next()
-					handler = p.parseExpr(0)
+					if p.cur().Kind == TokLBrace {
+						raw := p.readBalancedRaw(TokLBrace, TokRBrace)
+						if len(raw) >= 2 {
+							raw = raw[1 : len(raw)-1]
+						}
+						handlerRaw = strings.TrimSpace(raw)
+					} else {
+						handlerRaw = p.readRawToEOL()
+					}
 				}
-				left = &CatchExpr{X: left, ErrVar: errVar, Handler: handler, Span: opTok.Span}
+				left = &CatchExpr{X: left, ErrVar: errVar, HandlerRaw: handlerRaw, Span: opTok.Span}
 				continue
 			}
 		case TokBang:
@@ -1031,6 +1043,76 @@ func (p *Parser) parsePrefix() Expr {
 	default:
 		return nil
 	}
+}
+
+func (p *Parser) parseLoopStmt() *BlockStmt {
+	start := p.next() // loop
+	rawParen := p.readBalancedRaw(TokLParen, TokRParen)
+	inner := ""
+	if len(rawParen) >= 2 {
+		inner = strings.TrimSpace(rawParen[1 : len(rawParen)-1])
+	}
+	// Split at top-level comma into init, cond
+	initPart, condPart := "", inner
+	depth := 0
+	for i := 0; i < len(inner); i++ {
+		switch inner[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				initPart = strings.TrimSpace(inner[:i])
+				condPart = strings.TrimSpace(inner[i+1:])
+				i = len(inner)
+			}
+		}
+	}
+	if p.cur().Kind == TokArrow {
+		p.next()
+	}
+	var postBuf strings.Builder
+	for p.cur().Kind != TokLBrace && p.cur().Kind != TokNewline && p.cur().Kind != TokEOF {
+		postBuf.WriteString(p.next().Lit)
+	}
+	var stmts []Stmt
+	if p.cur().Kind == TokLBrace {
+		stmts = p.parseBlockStmts()
+	}
+	return &BlockStmt{
+		Kind:      "for",
+		HeaderRaw: fmt.Sprintf("%s; %s; %s", initPart, condPart, strings.TrimSpace(postBuf.String())),
+		Stmts:     stmts,
+		Span:      start.Span,
+	}
+}
+
+func (p *Parser) readRawToEOL() string {
+	var b strings.Builder
+	braceDepth := 0
+	for p.cur().Kind != TokNewline && p.cur().Kind != TokEOF {
+		t := p.cur()
+		if t.Kind == TokRBrace && braceDepth == 0 {
+			break
+		}
+		if t.Kind == TokLBrace {
+			braceDepth++
+		} else if t.Kind == TokRBrace {
+			braceDepth--
+		}
+		if b.Len() > 0 && t.Kind != TokComma && t.Kind != TokRParen && t.Kind != TokRBrack && t.Kind != TokDot && t.Kind != TokLParen && t.Kind != TokLBrack && t.Kind != TokColon && t.Kind != TokRBrace {
+			last := b.String()[b.Len()-1]
+			if last != '(' && last != '[' && last != '.' && last != ' ' && last != '*' && last != '!' && last != '&' && last != '{' {
+				b.WriteByte(' ')
+			}
+		}
+		b.WriteString(t.Lit)
+		p.next()
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func (p *Parser) readBalancedRaw(openK, closeK TokKind) string {

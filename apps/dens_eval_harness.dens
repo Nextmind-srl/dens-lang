@@ -6,6 +6,8 @@ VAR densBin:s=""
 VAR densRoot:s="."
 VAR reFence:*regexp.Regexp=regexp.MustCompile("(?s)```[a-zA-Z0-9_-]*\\s*\\n(.*?)```")
 VAR reRuntime:*regexp.Regexp=regexp.MustCompile(`RUNTIME_MS=([0-9]+(?:[.,][0-9]+)?)`)
+VAR reAstDiag:*regexp.Regexp=regexp.MustCompile(`error\[(E\d+)\]`)
+VAR reTaskCode:*regexp.Regexp=regexp.MustCompile(`^[A-Za-z0-9_-]{2,48}$`)
 VAR reDensMod:*regexp.Regexp=regexp.MustCompile(`(?m)^M\s+[A-Za-z0-9_]+`)
 VAR reGoPkg:*regexp.Regexp=regexp.MustCompile(`(?m)^package\s+[A-Za-z0-9_]+`)
 VAR reOpStrLit:*regexp.Regexp=regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
@@ -69,13 +71,16 @@ T RetryFailedReq(duelId:s,modelId:i,runId:i,maxRetries:i,forceStrict:b)
 T ArchiveReq(runId:i,duelId:s,maxId:i,archived:b)
 T ManualSubmitReq(runId:i[>0],code:s[nonempty],promptTokens:i,cachedTokens:i,completionTokens:i,llmLatencyMs:i,attempts:i)
 T ActionRes(ok:b,count:i,message:s)
+T TaskDetail(code:s,title:s,category:s,description:s,commonRules:s,contractDens:s,contractGo:s,contractPython:s,contractJava:s,contractTs:s,testDens:s,testGo:s,testPython:s,testJava:s,testTs:s)
 
 STORE ProviderModel in evalDB as "provider_models"
 STORE EvalRun in evalDB as "eval_runs"
 
 F classifyError(lang:s,stderr:s,timedOut:b)->s{
+if timedOut { R "TIMEOUT" }
+if m := reAstDiag.FindStringSubmatch(stderr); len(m) == 2 { R "AST_" + m[1] }
 low := strings.ToLower(stderr)
-R ? timedOut=>`TIMEOUT` | strings.Contains(low,"syntaxerror")||strings.Contains(low,"unexpected token")||strings.Contains(low,"unrecognized dens")||strings.Contains(low,"non-ascii operator")||strings.Contains(low,"expected ';'")||strings.Contains(low,"unclosed '{'")=>`SYNTAX_ERROR` | strings.Contains(low,"ts2322")||strings.Contains(low,"ts2345")||strings.Contains(low,"incompatible types")||strings.Contains(low,"cannot use")||strings.Contains(low,"typeerror")||strings.Contains(low,"type mismatch")=>`TYPE_ERROR` | strings.Contains(low,"--- fail:")||strings.Contains(low,"assertionerror")||strings.Contains(low,"assert")||strings.Contains(low,"panic:")||strings.Contains(low,"t.fatal")||strings.Contains(low,"expected ")||strings.Contains(low,"test failed")=>`TEST_FAIL` | _=>`COMPILE_ERROR`
+R ? strings.Contains(low,"syntaxerror")||strings.Contains(low,"unexpected token")||strings.Contains(low,"unrecognized dens")||strings.Contains(low,"non-ascii operator")||strings.Contains(low,"expected ';'")||strings.Contains(low,"unclosed '{'")=>`SYNTAX_ERROR` | strings.Contains(low,"ts2322")||strings.Contains(low,"ts2345")||strings.Contains(low,"incompatible types")||strings.Contains(low,"cannot use")||strings.Contains(low,"typeerror")||strings.Contains(low,"type mismatch")=>`TYPE_ERROR` | strings.Contains(low,"--- fail:")||strings.Contains(low,"assertionerror")||strings.Contains(low,"assert")||strings.Contains(low,"panic:")||strings.Contains(low,"t.fatal")||strings.Contains(low,"expected ")||strings.Contains(low,"test failed")=>`TEST_FAIL` | _=>`COMPILE_ERROR`
 }
 
 F transitionRunState(from:RunState,to:RunState)->?RunState{
@@ -377,7 +382,7 @@ case "dens_native":
 return nativeRules
 case "dens_zero_shot":
 return densRules + densSpec
-case "dens_few_shot":
+case "dens_few_shot", "dens_legacy":
 return densRules + densSpec + fewShotDens
 case "dens_strict":
 return "STRICT DENS MODE (NO GO BOILERPLATE): Write PURE idiomatic Dens v0.6 for module `M eval`. You are STRICTLY FORBIDDEN from using Go `if`, `switch`, `go func`, `sync.WaitGroup`, `make(chan`, or `var` statements. You MUST use Dens constructs: `FAIL cond \"CODE: msg\"`, `R cond => val`, `R ? c=>v | _=>d`, `x := ? c=>v | _=>d`, pipelines `|`, `par(N)`, `FSM`, `T[...]`, `!`, `??`, `!!`, `| fold(init, fn)!` for sequential state, `xs += v` to append, `TX { ... }` for atomic changes to module state, and `loop(i:=0,i<n)->i++ {` or a plain `for` for loops (both are fine). Use a pipeline when a loop only transforms or filters a list. Keep other plain Go to the minimum. Every Go `if` has a Dens form: `FAIL cond \"CODE: msg\"` (exit with error), `R cond => v` (exit with value), `x = ? cond => v` (conditional assignment, no default needed), `x := ? c=>v | _=>d` (choice). Never write `if`, `else` or `switch`; inside a loop use a guard assignment or a pipeline instead of `if cond { continue }`. Any forbidden Go construct will be rejected by the strict linter. Do NOT write `F main()` or `TEST` blocks. Output ONLY the code inside a single ```dens block.\n" + densSpec + fewShotDens
@@ -629,7 +634,13 @@ if strings.HasPrefix(lang, "dens_") {
 	R dbin == "" => VerifyOut{Ok:false,Category:"RUNTIME_MISSING",Log:"Binario dens non trovato",Code:code}
 	_ = os.WriteFile(filepath.Join(tmp, "solution.dens"), []byte(normalizeDensModule(code)+"\n"), 0644)
 	_ = os.WriteFile(filepath.Join(tmp, "z_harness_test.dens"), hBytes, 0644)
-	v := toVerify("dens", code, SH.run(tmp, 45, dbin, "test", tmp))
+	var shRes ShOut
+	if lang == "dens_legacy" {
+		shRes = SH.run(tmp, 45, dbin, "test", tmp, "--legacy")
+	} else {
+		shRes = SH.run(tmp, 45, dbin, "test", tmp)
+	}
+	v := toVerify("dens", code, shRes)
 	v.Category = ? strictWarn != "" && v.Ok => "STRICT_DENS_WARNING"
 	v.Log = ? strictWarn != "" => strictWarn + "\n\n" + v.Log
 	R v
@@ -1017,7 +1028,74 @@ HTTP G /api/models listProviderModelsMasked
 HTTP P /api/models/save saveProviderModel
 HTTP D /api/models/delete deleteProviderByID
 HTTP P /api/models/test apiTestModel
+F apiGetTaskDetail(code:s)->?TaskDetail{
+code = strings.TrimSpace(code)
+FAIL !reTaskCode.MatchString(code) 400 "invalid task code"
+t := getHarnessTask(code)!
+tDir := filepath.Join(findHarnessesDir(), code)
+td := TaskDetail{
+	Code: t.Code, Title: t.Title, Category: t.Category, Description: t.Description, CommonRules: t.CommonRules,
+	ContractDens: t.ContractDens, ContractGo: t.ContractGo, ContractPython: t.ContractPython, ContractJava: t.ContractJava, ContractTs: t.ContractTs,
+	TestDens: readFirstFile([]string{filepath.Join(tDir, "test.dens")}, 0, ""),
+	TestGo: readFirstFile([]string{filepath.Join(tDir, "test.go")}, 0, ""),
+	TestPython: readFirstFile([]string{filepath.Join(tDir, "test.py")}, 0, ""),
+	TestJava: readFirstFile([]string{filepath.Join(tDir, "test.java")}, 0, ""),
+	TestTs: readFirstFile([]string{filepath.Join(tDir, "test.ts")}, 0, ""),
+}
+R td
+}
+
+F writeOrRemove(path:s,content:s){
+if strings.TrimSpace(content) != "" {
+	_ = os.WriteFile(path, []byte(strings.TrimRight(content, "\r\n")+"\n"), 0644)
+} else {
+	_ = os.Remove(path)
+}
+}
+
+F apiSaveTask(req:TaskDetail)->?ActionRes{
+code := strings.TrimSpace(req.Code)
+FAIL !reTaskCode.MatchString(code) 400 "Codice task non valido (usa 2..48 caratteri A-Z, 0-9, _, -)"
+FAIL strings.TrimSpace(req.Title) == "" 400 "Titolo obbligatorio"
+FAIL strings.TrimSpace(req.TestDens) == "" && strings.TrimSpace(req.TestGo) == "" && strings.TrimSpace(req.TestPython) == "" && strings.TrimSpace(req.TestTs) == "" && strings.TrimSpace(req.TestJava) == "" 400 "Inserisci almeno un file di test nascosto (es. test.dens)"
+tDir := filepath.Join(findHarnessesDir(), code)
+if err := os.MkdirAll(tDir, 0755); err != nil {
+	return ActionRes{}, err
+}
+cat := strings.TrimSpace(req.Category)
+cat = ? cat == "" => "Custom"
+specObj := J.obj("code", code, "title", strings.TrimSpace(req.Title), "category", cat, "description", strings.TrimSpace(req.Description), "common_rules", strings.TrimSpace(req.CommonRules), "contracts", J.obj("dens", req.ContractDens, "go", req.ContractGo, "python", req.ContractPython, "java", req.ContractJava, "typescript", req.ContractTs))
+rawSpec, err := json.MarshalIndent(specObj, "", "  ")
+if err != nil {
+	return ActionRes{}, err
+}
+if err := os.WriteFile(filepath.Join(tDir, "spec.json"), append(rawSpec, '\n'), 0644); err != nil {
+	return ActionRes{}, err
+}
+writeOrRemove(filepath.Join(tDir, "test.dens"), req.TestDens)
+writeOrRemove(filepath.Join(tDir, "test.go"), req.TestGo)
+writeOrRemove(filepath.Join(tDir, "test.py"), req.TestPython)
+writeOrRemove(filepath.Join(tDir, "test.java"), req.TestJava)
+writeOrRemove(filepath.Join(tDir, "test.ts"), req.TestTs)
+R ActionRes{Ok:true,Count:1,Message:"Task salvato: " + code}
+}
+
+F apiDeleteTask(code:s)->?DeleteRes{
+code = strings.TrimSpace(code)
+FAIL !reTaskCode.MatchString(code) 400 "invalid task code"
+tDir := filepath.Join(findHarnessesDir(), code)
+_, stErr := os.Stat(tDir)
+FAIL stErr != nil 404 "task not found"
+if err := os.RemoveAll(tDir); err != nil {
+	return DeleteRes{}, err
+}
+R DeleteRes{Deleted:true,Id:code}
+}
+
 HTTP G /api/tasks listHarnessTasks
+HTTP G /api/tasks/detail apiGetTaskDetail
+HTTP P /api/tasks/save apiSaveTask
+HTTP D /api/tasks/delete apiDeleteTask
 HTTP G /api/runs listEvalRunsDB
 HTTP P /api/eval/duel startSingleTaskDuel
 HTTP P /api/eval/submit apiManualSubmit
@@ -1136,4 +1214,23 @@ Skipped.CanTransition(Queued)!ok
 Queued.CanTransition(Verifying)!ok
 Verifying.CanTransition(Skipped)!err
 Passed.CanTransition(Running)!err
+classifyError("dens", "01.dens:5:2: error[E016]: data race", false) == "AST_E016"
+classifyError("dens", "01.dens:8:3: error[E003]: field missing", false) == "AST_E003"
+prevRoot := densRoot
+tmpRoot := t.TempDir()
+_ = os.MkdirAll(filepath.Join(tmpRoot, "benchmarks", "harnesses"), 0755)
+densRoot = tmpRoot
+saveTaskRes, saveTaskErr := apiSaveTask(TaskDetail{Code:"H99_GUI_TEST",Title:"GUI Custom Test",Category:"Custom",CommonRules:"Rule 1",ContractDens:"M eval\nF f()->i",TestDens:"TEST ok{\n f()==1\n}"})
+if saveTaskErr != nil || !saveTaskRes.Ok {
+	densRoot = prevRoot
+	t.Fatalf("apiSaveTask failed: %+v err=%v", saveTaskRes, saveTaskErr)
+}
+gotTD, tdErr := apiGetTaskDetail("H99_GUI_TEST")
+if tdErr != nil || gotTD.Title != "GUI Custom Test" || !strings.Contains(gotTD.TestDens, "f()==1") {
+	densRoot = prevRoot
+	t.Fatalf("apiGetTaskDetail mismatch: %+v err=%v", gotTD, tdErr)
+}
+delTD, delErr := apiDeleteTask("H99_GUI_TEST")
+densRoot = prevRoot
+if delErr != nil || !delTD.Deleted { t.Fatalf("apiDeleteTask failed: %+v err=%v", delTD, delErr) }
 }

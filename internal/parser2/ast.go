@@ -69,11 +69,12 @@ type ParamDecl struct {
 }
 
 type FuncDecl struct {
-	Name   string
-	Params []ParamDecl
-	Return string // e.g. "", "s", "?Todo", "?any", "[]Todo"
-	Body   []Stmt
-	Span   Span
+	Name        string
+	Params      []ParamDecl
+	Return      string // e.g. "", "s", "?Todo", "?any", "[]Todo"
+	ReturnIsFSM bool   // true when Return (without ?) is a declared FSM string enum
+	Body        []Stmt
+	Span        Span
 }
 
 // --- Statements ---
@@ -191,10 +192,11 @@ type BinaryExpr struct {
 }
 
 type CoalesceExpr struct {
-	Left     Expr
-	Right    Expr
-	LeftType string // inferred by checker for numeric/slice/pointer ??
-	Span     Span
+	Left        Expr
+	Right       Expr
+	LeftType    string // inferred by checker for numeric/slice/pointer ??
+	LeftCanFail bool   // true when Left is a (T, error) call
+	Span        Span
 }
 
 type BangExpr struct {
@@ -254,10 +256,11 @@ type MatchExpr struct {
 }
 
 type CatchExpr struct {
-	X       Expr
-	ErrVar  string
-	Handler Expr
-	Span    Span
+	X          Expr
+	ErrVar     string
+	Handler    Expr
+	HandlerRaw string
+	Span       Span
 }
 
 type LambdaExpr struct {

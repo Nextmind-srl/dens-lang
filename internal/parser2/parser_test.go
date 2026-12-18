@@ -615,3 +615,42 @@ F testFn(x:i)->i {
 		t.Errorf("expected deduplicated E018 hint, got: %q", e018Hint)
 	}
 }
+
+func TestCatchLoopAndErrCoalesceEmit(t *testing.T) {
+	src := `M main
+I os, fmt, net/http
+
+F work(paths:[]s)->?s {
+	wd := os.Getwd() ?? "."
+	n := len(paths)
+	loop(i:=0, i<n)->i++ {
+		fi := os.Stat(paths[i]) !! _ => continue
+		_ = fi
+	}
+	http.ListenAndServe(":0", nil) !! e => { fmt.Println(e) }
+	R wd
+}
+`
+	mod := &Module{}
+	diags := ParseFile("idioms.dens", src, mod)
+	diags = append(diags, Check(mod)...)
+	if len(diags) != 0 {
+		for _, d := range diags {
+			t.Errorf("unexpected diag:\n%s", d.Format())
+		}
+		t.FailNow()
+	}
+	goCode, err := EmitFuncGo(mod.Funcs[0])
+	if err != nil {
+		t.Fatalf("EmitFuncGo failed: %v", err)
+	}
+	for _, want := range []string{"os.Getwd()", "!= nil", "for i := 0; i < n; i++", "fi, _err", "continue", "if e := http.ListenAndServe"} {
+		if !strings.Contains(goCode, want) {
+			t.Errorf("expected %q in emitted Go:\n%s", want, goCode)
+		}
+	}
+	fset := token.NewFileSet()
+	if _, err := parser.ParseFile(fset, "idioms.go", "package main\n"+goCode, 0); err != nil {
+		t.Fatalf("emitted Go failed go/parser: %v\n%s", err, goCode)
+	}
+}

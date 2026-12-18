@@ -118,6 +118,9 @@ func (e *emitter) errReturn(errExpr string) string {
 	if e.fn.Return == "?" {
 		return "return " + errExpr
 	}
+	if e.fn.ReturnIsFSM {
+		return `return "", ` + errExpr
+	}
 	return fmt.Sprintf("return %s, %s", zeroVal(e.fn.Return), errExpr)
 }
 
@@ -173,6 +176,28 @@ func (e *emitter) emitStmt(out *strings.Builder, st Stmt) {
 		}
 
 	case *AssignStmt:
+		// Inline catch assignment: `v := expr !! e => handler`
+		if len(s.Left) == 1 && len(s.Right) == 1 {
+			if ce, ok := s.Right[0].(*CatchExpr); ok {
+				lhs := e.emitExpr(out, s.Left[0], "")
+				errName := ce.ErrVar
+				if errName == "" || errName == "_" {
+					errName = e.nextTmp("err")
+				}
+				inner := e.emitExpr(out, ce.X, "")
+				handler := ce.HandlerRaw
+				if handler == "" && ce.Handler != nil {
+					handler = e.emitExpr(out, ce.Handler, "")
+				}
+				op := ":="
+				if s.Op == TokEq && lhs != "_" {
+					fmt.Fprintf(out, "\tvar %s error\n", errName)
+					op = "="
+				}
+				fmt.Fprintf(out, "\t%s, %s %s %s\n\tif %s != nil {\n\t\t%s\n\t}\n", lhs, errName, op, inner, errName, handler)
+				return
+			}
+		}
 		// Conditional update without wildcard: `x = ? cond => val` -> `if cond { x = val }` (no `any` temp var!)
 		if s.Op == TokEq && len(s.Left) == 1 && len(s.Right) == 1 {
 			if me, ok := s.Right[0].(*MatchExpr); ok && len(me.Arms) > 0 && me.Arms[len(me.Arms)-1].Cond != nil {
@@ -409,8 +434,16 @@ func (e *emitter) emitExpr(out *strings.Builder, ex Expr, itemVar string) string
 		return v
 
 	case *CoalesceExpr:
-		// Nested `a ?? b ?? c` cleanly hoists left-to-right; supports string, numeric, slice/pointer/map/any!
+		// Nested `a ?? b ?? c` cleanly hoists left-to-right; supports (T, error) calls, string, numeric, slice/pointer/map/any!
 		tmp := e.nextTmp("co")
+		if x.LeftCanFail {
+			errV := e.nextTmp("coErr")
+			lv := e.emitExpr(out, x.Left, itemVar)
+			fmt.Fprintf(out, "\t%s, %s := %s\n\tif %s != nil {\n", tmp, errV, lv, errV)
+			rv := e.emitExpr(out, x.Right, itemVar)
+			fmt.Fprintf(out, "\t\t%s = %s\n\t}\n", tmp, rv)
+			return tmp
+		}
 		lv := e.emitExpr(out, x.Left, itemVar)
 		zeroCond := fmt.Sprintf("%s == \"\"", tmp)
 		lt := goTypeName(x.LeftType)
@@ -462,11 +495,17 @@ func (e *emitter) emitExpr(out *strings.Builder, ex Expr, itemVar string) string
 		return tmp
 
 	case *CatchExpr:
-		// `expr !! e => handler`
+		// Bare statement `expr !! e => handler`
+		errName := x.ErrVar
+		if errName == "" || errName == "_" {
+			errName = e.nextTmp("err")
+		}
 		inner := e.emitExpr(out, x.X, itemVar)
-		fmt.Fprintf(out, "\tif %s := %s; %s != nil {\n", x.ErrVar, inner, x.ErrVar)
-		h := e.emitExpr(out, x.Handler, itemVar)
-		fmt.Fprintf(out, "\t\t%s\n\t}\n", h)
+		handler := x.HandlerRaw
+		if handler == "" && x.Handler != nil {
+			handler = e.emitExpr(out, x.Handler, itemVar)
+		}
+		fmt.Fprintf(out, "\tif %s := %s; %s != nil {\n\t\t%s\n\t}\n", errName, inner, errName, handler)
 		return ""
 
 	case *FuncLitExpr:
@@ -552,7 +591,13 @@ func (e *emitter) emitPipeline(out *strings.Builder, pe *PipeExpr) string {
 		case "sum":
 			res := e.nextTmp("sum")
 			it := e.nextTmp("it")
-			fmt.Fprintf(out, "\t%s := 0\n\tfor _, %s := range %s {\n\t\t%s += %s\n\t}\n", res, it, cur, res, it)
+			initVal := "0"
+			if st.ProjType == "float64" || st.ProjType == "f" || (len(st.Args) > 0 && fmt.Sprint(st.Args[0]) != "" && strings.Contains(e.emitExpr(&strings.Builder{}, st.Args[0], ""), "f")) {
+				initVal = "0.0"
+			} else if st.ProjType == "int64" || st.ProjType == "i64" || st.ProjType == "money" {
+				initVal = "int64(0)"
+			}
+			fmt.Fprintf(out, "\t%s := %s\n\tfor _, %s := range %s {\n\t\t%s += %s\n\t}\n", res, initVal, it, cur, res, it)
 			cur = res
 
 		case "count":

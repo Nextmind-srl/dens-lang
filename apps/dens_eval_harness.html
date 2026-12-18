@@ -77,6 +77,7 @@
   <div class="tabs">
     <button class="tab-btn active" onclick="showTab('duel', this)">⚡ Duello Singolo Task</button>
     <button class="tab-btn" onclick="showTab('matrix', this)">📊 Storico &amp; Export</button>
+    <button class="tab-btn" id="btnTabTasks" onclick="showTab('tasks', this)">📝 Gestisci Task</button>
     <button class="tab-btn" onclick="showTab('models', this)">⚙ Modelli &amp; Runtime</button>
   </div>
 </header>
@@ -96,6 +97,7 @@
             <div style="display:flex;gap:6px;">
               <button class="btn-sec btn-sm" type="button" onclick="setAllTasks(true)">Tutti</button>
               <button class="btn-sec btn-sm" type="button" onclick="setAllTasks(false)">Nessuno</button>
+              <button class="btn btn-sm" type="button" onclick="openNewTaskTab()">➕ Nuovo Task</button>
             </div>
           </div>
           <div id="taskChecks" class="checklist"></div>
@@ -110,7 +112,8 @@
 
           <label style="margin-top:12px;">Linguaggi da confrontare</label>
           <div id="langChecks" class="checklist">
-            <label class="chk-pill"><input type="checkbox" value="dens_few_shot" checked> dens_few_shot</label>
+            <label class="chk-pill"><input type="checkbox" value="dens_few_shot" checked> ⚡ dens_few_shot (v2)</label>
+            <label class="chk-pill"><input type="checkbox" value="dens_legacy"> 🕰 dens_legacy (rc.8 regex)</label>
             <label class="chk-pill"><input type="checkbox" value="dens_strict"> 🔒 dens_strict (solo Dens, vieta Go)</label>
             <label class="chk-pill"><input type="checkbox" value="dens_zero_shot"> dens_zero_shot</label>
             <label class="chk-pill"><input type="checkbox" value="go" checked> go</label>
@@ -248,6 +251,65 @@
         </div>
       </div>
       <div id="modelMsg" style="margin-top:8px;font-size:12px;color:var(--accent);"></div>
+    </div>
+  </section>
+
+  <!-- TAB 4: TASK MANAGER (GUI CRUD) -->
+  <section id="tab-tasks" class="tab-pane">
+    <div class="card">
+      <h2>
+        <span>Elenco Task &amp; Hidden Test Harness (benchmarks/harnesses/)</span>
+        <button class="btn btn-sm" type="button" onclick="resetTaskForm(); fillTaskTemplate();">➕ Nuovo Task da Template</button>
+      </h2>
+      <table>
+        <thead><tr><th>Codice</th><th>Titolo</th><th>Categoria</th><th>Azioni</th></tr></thead>
+        <tbody id="tasksBody"></tbody>
+      </table>
+    </div>
+    <div class="card">
+      <h2 id="taskFormTitle">Crea / Modifica Task con Test Nascosti</h2>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;">
+        <div><label>Codice Task (es. H08_MY_TASK)</label><input id="tCode" type="text" placeholder="H08_MY_TASK"></div>
+        <div><label>Titolo</label><input id="tTitle" type="text" placeholder="es. Order Rate Limiter"></div>
+        <div><label>Categoria</label><input id="tCat" type="text" value="Business Logic / Guards" placeholder="Business Logic / Concurrency / HTTP"></div>
+      </div>
+      <div style="margin-top:10px;">
+        <label>Descrizione breve</label>
+        <input id="tDesc" type="text" placeholder="Breve riassunto del task">
+      </div>
+      <div style="margin-top:10px;">
+        <label>Regole Comuni (common_rules — visibili a tutti i linguaggi)</label>
+        <textarea id="tRules" rows="5" style="width:100%;font-family:monospace;font-size:12px;" placeholder="Descrivi regole, edge case e vincoli senza svelare i test nascosti..."></textarea>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px;">
+        <div>
+          <label>Contratto Dens (contracts.dens)</label>
+          <textarea id="tContDens" rows="6" style="width:100%;font-family:monospace;font-size:12px;"></textarea>
+        </div>
+        <div>
+          <label>Test Nascosti Dens (test.dens — eseguiti con parser-v2)</label>
+          <textarea id="tTestDens" rows="6" style="width:100%;font-family:monospace;font-size:12px;"></textarea>
+        </div>
+      </div>
+      <details style="margin-top:12px;">
+        <summary style="cursor:pointer;font-size:12px;font-weight:600;color:var(--accent);">Altri linguaggi opzionali (Go, Python, TypeScript, Java)</summary>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:10px;">
+          <div><label>Contratto Go</label><textarea id="tContGo" rows="4" style="width:100%;font-family:monospace;font-size:12px;"></textarea></div>
+          <div><label>Test Go (test.go)</label><textarea id="tTestGo" rows="4" style="width:100%;font-family:monospace;font-size:12px;"></textarea></div>
+          <div><label>Contratto Python</label><textarea id="tContPy" rows="4" style="width:100%;font-family:monospace;font-size:12px;"></textarea></div>
+          <div><label>Test Python (test.py)</label><textarea id="tTestPy" rows="4" style="width:100%;font-family:monospace;font-size:12px;"></textarea></div>
+          <div><label>Contratto TypeScript</label><textarea id="tContTs" rows="4" style="width:100%;font-family:monospace;font-size:12px;"></textarea></div>
+          <div><label>Test TypeScript (test.ts)</label><textarea id="tTestTs" rows="4" style="width:100%;font-family:monospace;font-size:12px;"></textarea></div>
+          <div><label>Contratto Java</label><textarea id="tContJava" rows="4" style="width:100%;font-family:monospace;font-size:12px;"></textarea></div>
+          <div><label>Test Java (test.java)</label><textarea id="tTestJava" rows="4" style="width:100%;font-family:monospace;font-size:12px;"></textarea></div>
+        </div>
+      </details>
+      <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap;">
+        <button class="btn" type="button" onclick="saveTask()">💾 Salva Task</button>
+        <button class="btn-sec" type="button" onclick="fillTaskTemplate()">📋 Template Dens pronto</button>
+        <button class="btn-sec" type="button" onclick="resetTaskForm()">✕ Pulisci Form</button>
+      </div>
+      <div id="taskMsg" style="margin-top:8px;font-size:12px;color:var(--accent);"></div>
     </div>
   </section>
 </main>
@@ -598,6 +660,117 @@ async function deleteModel(id) {
   await loadStatic();
 }
 
+function renderTasksTable() {
+  const el = document.getElementById('tasksBody');
+  if (!el) return;
+  el.innerHTML = TASKS.map(t => `
+    <tr>
+      <td><code>${esc(t.code)}</code></td>
+      <td><strong>${esc(t.title)}</strong></td>
+      <td>${esc(t.category)}</td>
+      <td style="white-space:nowrap;">
+        <button class="btn-sec btn-sm" onclick="editTask('${esc(t.code)}')">Modifica</button>
+        <button class="btn-sec btn-sm" onclick="cloneTask('${esc(t.code)}')">Clona</button>
+        <button class="btn-sec btn-sm btn-err" onclick="deleteTask('${esc(t.code)}')">✕</button>
+      </td>
+    </tr>`).join('');
+}
+
+function openNewTaskTab() {
+  showTab('tasks', document.getElementById('btnTabTasks'));
+  resetTaskForm();
+  fillTaskTemplate();
+}
+
+function resetTaskForm() {
+  document.getElementById('tCode').value = '';
+  document.getElementById('tTitle').value = '';
+  document.getElementById('tCat').value = 'Business Logic / Guards';
+  document.getElementById('tDesc').value = '';
+  document.getElementById('tRules').value = '';
+  ['tContDens','tTestDens','tContGo','tTestGo','tContPy','tTestPy','tContTs','tTestTs','tContJava','tTestJava'].forEach(id => {
+    document.getElementById(id).value = '';
+  });
+  document.getElementById('taskFormTitle').textContent = 'Crea / Modifica Task con Test Nascosti';
+  document.getElementById('taskMsg').textContent = '';
+}
+
+function fillTaskTemplate() {
+  if (!document.getElementById('tCode').value) document.getElementById('tCode').value = 'H08_CUSTOM_TASK';
+  if (!document.getElementById('tTitle').value) document.getElementById('tTitle').value = 'Custom Evaluation Task';
+  if (!document.getElementById('tRules').value) {
+    document.getElementById('tRules').value = 'Implementa la funzione richiesta.\nRestituisci SOLO codice di produzione senza main() o TEST.';
+  }
+  if (!document.getElementById('tContDens').value) {
+    document.getElementById('tContDens').value = 'Module MUST be `M eval`.\nDefine function: `F compute(x:i)->?i`';
+  }
+  if (!document.getElementById('tTestDens').value) {
+    document.getElementById('tTestDens').value = 'TEST customCheck {\n  v, err := compute(5)\n  err == nil\n  v == 10\n}';
+  }
+}
+
+async function editTask(code, asClone) {
+  const d = await api('/api/tasks/detail?code=' + encodeURIComponent(code));
+  if (d.error) { showToast('❌ ' + d.error); return; }
+  showTab('tasks', document.getElementById('btnTabTasks'));
+  document.getElementById('tCode').value = asClone ? (d.code + '_COPY') : d.code;
+  document.getElementById('tTitle').value = asClone ? (d.title + ' (Copia)') : d.title;
+  document.getElementById('tCat').value = d.category || '';
+  document.getElementById('tDesc').value = d.description || '';
+  document.getElementById('tRules').value = d.commonRules || '';
+  document.getElementById('tContDens').value = d.contractDens || '';
+  document.getElementById('tTestDens').value = d.testDens || '';
+  document.getElementById('tContGo').value = d.contractGo || '';
+  document.getElementById('tTestGo').value = d.testGo || '';
+  document.getElementById('tContPy').value = d.contractPython || '';
+  document.getElementById('tTestPy').value = d.testPython || '';
+  document.getElementById('tContTs').value = d.contractTs || '';
+  document.getElementById('tTestTs').value = d.testTs || '';
+  document.getElementById('tContJava').value = d.contractJava || '';
+  document.getElementById('tTestJava').value = d.testJava || '';
+  document.getElementById('taskFormTitle').textContent = asClone ? ('Clona Task da ' + code) : ('Modifica Task: ' + code);
+  document.getElementById('taskMsg').textContent = '';
+}
+
+function cloneTask(code) { return editTask(code, true); }
+
+async function saveTask() {
+  const body = {
+    code: document.getElementById('tCode').value.trim(),
+    title: document.getElementById('tTitle').value.trim(),
+    category: document.getElementById('tCat').value.trim(),
+    description: document.getElementById('tDesc').value.trim(),
+    commonRules: document.getElementById('tRules').value,
+    contractDens: document.getElementById('tContDens').value,
+    contractGo: document.getElementById('tContGo').value,
+    contractPython: document.getElementById('tContPy').value,
+    contractJava: document.getElementById('tContJava').value,
+    contractTs: document.getElementById('tContTs').value,
+    testDens: document.getElementById('tTestDens').value,
+    testGo: document.getElementById('tTestGo').value,
+    testPython: document.getElementById('tTestPy').value,
+    testJava: document.getElementById('tTestJava').value,
+    testTs: document.getElementById('tTestTs').value,
+  };
+  const r = await api('/api/tasks/save', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+  document.getElementById('taskMsg').textContent = r.ok ? '✅ ' + r.message : '❌ ' + (r.error || JSON.stringify(r));
+  if (r.ok) {
+    showToast('✅ ' + r.message);
+    await loadStatic();
+  }
+}
+
+async function deleteTask(code) {
+  if (!confirm('Eliminare definitivamente il task ' + code + ' da benchmarks/harnesses/?')) return;
+  const r = await api('/api/tasks/delete?code=' + encodeURIComponent(code), { method: 'DELETE' });
+  if (r.deleted) {
+    showToast('🗑 Task eliminato: ' + code);
+    await loadStatic();
+  } else {
+    showToast('❌ ' + (r.error || JSON.stringify(r)));
+  }
+}
+
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 
 async function loadStatic() {
@@ -611,6 +784,7 @@ async function loadStatic() {
     return `<label class="chk-pill" onclick="renderTaskSpec('${esc(t.code)}')" title="${esc(t.title)}"><input type="checkbox" value="${esc(t.code)}" ${chk}> <strong>${esc(t.code)}</strong></label>`;
   }).join('');
   renderTaskSpec();
+  renderTasksTable();
   renderModels();
   document.getElementById('rtPills').innerHTML = (Array.isArray(rts) ? rts : []).map(r =>
     `<span class="${r.available?'pill-ok':'pill-err'}">${r.available?'✅':'❌'} ${esc(r.name)}: ${esc(r.version)}</span>`

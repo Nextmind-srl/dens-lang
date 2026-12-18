@@ -8,18 +8,22 @@ import (
 // Check runs Nim-style pre-transpilation static checks with local type inference on a parsed Module.
 func Check(mod *Module) []Diagnostic {
 	c := &checker{
-		mod:    mod,
-		types:  map[string]*TypeDecl{},
-		fsms:   map[string]*FSMDecl{},
-		funcs:  map[string]*FuncDecl{},
-		stores: map[string]*StoreDecl{},
-		vars:   map[string]string{},
+		mod:       mod,
+		types:     map[string]*TypeDecl{},
+		fsms:      map[string]*FSMDecl{},
+		fsmStates: map[string]string{},
+		funcs:     map[string]*FuncDecl{},
+		stores:    map[string]*StoreDecl{},
+		vars:      map[string]string{},
 	}
 	for _, td := range mod.Types {
 		c.types[td.Name] = td
 	}
 	for _, fd := range mod.FSMs {
 		c.fsms[fd.Name] = fd
+		for _, st := range fd.States {
+			c.fsmStates[st] = fd.Name
+		}
 	}
 	for _, fn := range mod.Funcs {
 		c.funcs[fn.Name] = fn
@@ -67,13 +71,14 @@ func Check(mod *Module) []Diagnostic {
 }
 
 type checker struct {
-	mod    *Module
-	types  map[string]*TypeDecl
-	fsms   map[string]*FSMDecl
-	funcs  map[string]*FuncDecl
-	stores map[string]*StoreDecl
-	vars   map[string]string
-	diags  []Diagnostic
+	mod       *Module
+	types     map[string]*TypeDecl
+	fsms      map[string]*FSMDecl
+	fsmStates map[string]string
+	funcs     map[string]*FuncDecl
+	stores    map[string]*StoreDecl
+	vars      map[string]string
+	diags     []Diagnostic
 }
 
 var builtinFieldTypes = map[string]bool{
@@ -300,6 +305,9 @@ func normalizeType(t string) string {
 
 func (c *checker) checkFunc(fn *FuncDecl) {
 	canFail := strings.HasPrefix(fn.Return, "?") || strings.Contains(fn.Return, "error")
+	if _, isFSM := c.fsms[strings.TrimPrefix(fn.Return, "?")]; isFSM {
+		fn.ReturnIsFSM = true
+	}
 	env := map[string]string{}
 	for k, v := range c.vars {
 		env[k] = v
@@ -329,6 +337,9 @@ func (c *checker) checkStmts(fn *FuncDecl, stmts []Stmt, env map[string]string, 
 			}
 			if s.Value != nil {
 				c.checkExpr(fn, s.Value, env, canFail, "")
+				if me, ok := s.Value.(*MatchExpr); ok && me.ValType == "" && fn.Return != "" {
+					me.ValType = normalizeType(fn.Return)
+				}
 				// Tail-call forwarding: `R otherErrFunc(...)` inside a `?T` function returns (T, error) directly
 				if canFail && len(s.Values) == 0 {
 					if ce, ok := s.Value.(*CallExpr); ok {
@@ -425,6 +436,7 @@ func (c *checker) checkExpr(fn *FuncDecl, ex Expr, env map[string]string, canFai
 	case *CoalesceExpr:
 		c.checkExpr(fn, e.Left, env, canFail, pipeElemType)
 		c.checkExpr(fn, e.Right, env, canFail, pipeElemType)
+		e.LeftCanFail = c.isErrCall(e.Left)
 		if lt := c.inferExprType(e.Left, env); lt != "" {
 			e.LeftType = lt
 		}
@@ -478,10 +490,6 @@ func (c *checker) checkExpr(fn *FuncDecl, ex Expr, env map[string]string, canFai
 				}
 			}
 		}
-		// Fallback to enclosing function's return type if ValType is still unknown
-		if e.ValType == "" && fn.Return != "" {
-			e.ValType = normalizeType(fn.Return)
-		}
 	case *CatchExpr:
 		c.checkExpr(fn, e.X, env, canFail, pipeElemType)
 		c.checkExpr(fn, e.Handler, env, canFail, pipeElemType)
@@ -505,14 +513,15 @@ func (c *checker) checkExpr(fn *FuncDecl, ex Expr, env map[string]string, canFai
 			for _, a := range st.Args {
 				c.checkExpr(fn, a, env, canFail, elemType)
 			}
-			// Infer real projected element type for `@(.field)` or `@(expr)`!
+			// Infer real projected element type for `@(.field)` or `@(expr)`, and propagate elemType to `sum`
 			if st.Op == "@" && len(st.Args) > 0 {
 				st.ProjType = c.inferPipeProjType(st.Args[0], elemType, env)
-				// If next stage is `sum` and ProjType couldn't be inferred, default to int
 				if st.ProjType == "" && i+1 < len(e.Stages) && e.Stages[i+1].Op == "sum" {
 					st.ProjType = "int"
 				}
 				elemType = st.ProjType
+			} else if st.Op == "sum" {
+				st.ProjType = elemType
 			}
 		}
 	}
@@ -605,6 +614,73 @@ func formatParams(ps []ParamDecl) string {
 	return strings.Join(out, ", ")
 }
 
+var singleValStdlibCalls = map[string]bool{
+	"os.Getenv": true, "strings.TrimSpace": true, "strings.Trim": true, "strings.TrimLeft": true,
+	"strings.TrimRight": true, "strings.TrimPrefix": true, "strings.TrimSuffix": true,
+	"strings.ToLower": true, "strings.ToUpper": true, "strings.ReplaceAll": true, "strings.Join": true,
+	"fmt.Sprint": true, "fmt.Sprintf": true, "strconv.Itoa": true, "strconv.Quote": true,
+	"filepath.Base": true, "filepath.Dir": true, "filepath.Ext": true, "filepath.Join": true, "filepath.Clean": true,
+	"time.Now": true,
+}
+
+var errStdlibCalls = map[string]bool{
+	"os.Getwd": true, "os.ReadFile": true, "os.ReadDir": true, "os.Stat": true, "os.Lstat": true,
+	"os.Open": true, "os.OpenFile": true, "os.Create": true, "os.Hostname": true, "os.Executable": true,
+	"os.MkdirTemp": true, "filepath.Abs": true, "exec.LookPath": true,
+	"strconv.Atoi": true, "strconv.ParseFloat": true, "strconv.ParseInt": true, "strconv.ParseBool": true,
+	"strconv.ParseUint": true, "strconv.Unquote": true,
+	"time.Parse": true, "time.ParseDuration": true, "time.LoadLocation": true,
+	"url.Parse": true, "url.ParseRequestURI": true, "regexp.Compile": true, "io.ReadAll": true,
+	"http.Get": true, "http.Post": true, "http.NewRequest": true, "NET.get": true, "NET.post": true,
+}
+
+var errMethodCalls = map[string]bool{
+	"RowsAffected": true, "LastInsertId": true, "Begin": true, "Exec": true,
+	"Query": true, "QueryRow": true, "Scan": true, "Decode": true,
+}
+
+// isErrCall reports whether ex is a call returning (T, error), matching Dens `??` error-fallback semantics.
+func (c *checker) isErrCall(ex Expr) bool {
+	ce, ok := ex.(*CallExpr)
+	if !ok {
+		return false
+	}
+	if id, ok := ce.Fun.(*IdentExpr); ok {
+		if fn, ok := c.funcs[id.Name]; ok {
+			return strings.HasPrefix(fn.Return, "?") || strings.Contains(fn.Return, "error")
+		}
+		for tName := range c.stores {
+			switch id.Name {
+			case "List" + tName, "List" + tName + "Tx",
+				"Get" + tName, "Get" + tName + "Tx",
+				"Save" + tName, "Save" + tName + "Tx",
+				"Count" + tName, "Count" + tName + "Tx",
+				"Delete" + tName, "Delete" + tName + "Tx":
+				return true
+			}
+		}
+		return false
+	}
+	if fe, ok := ce.Fun.(*FieldExpr); ok && fe.X != nil {
+		if pkg, ok := fe.X.(*IdentExpr); ok {
+			full := pkg.Name + "." + fe.Field
+			if singleValStdlibCalls[full] {
+				return false
+			}
+			if pkg.Name == "J" || pkg.Name == "strings" || pkg.Name == "math" || pkg.Name == "slices" || pkg.Name == "maps" {
+				return false
+			}
+			if errStdlibCalls[full] {
+				return true
+			}
+		}
+		if errMethodCalls[fe.Field] {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *checker) inferExprType(ex Expr, env map[string]string) string {
 	switch e := ex.(type) {
 	case *LitExpr:
@@ -622,7 +698,23 @@ func (c *checker) inferExprType(ex Expr, env map[string]string) string {
 		if e.Name == "true" || e.Name == "false" {
 			return "bool"
 		}
-		return env[e.Name]
+		if t := env[e.Name]; t != "" {
+			return t
+		}
+		return c.fsmStates[e.Name]
+	case *IndexExpr:
+		xt := c.inferExprType(e.X, env)
+		if e.IsSlice {
+			return xt
+		}
+		if strings.HasPrefix(xt, "[]") {
+			return strings.TrimPrefix(xt, "[]")
+		}
+		if strings.HasPrefix(xt, "map[") {
+			if rb := strings.IndexByte(xt, ']'); rb > 0 && rb+1 < len(xt) {
+				return xt[rb+1:]
+			}
+		}
 	case *BangExpr:
 		return strings.TrimPrefix(c.inferExprType(e.X, env), "?")
 	case *CompLitExpr:
@@ -638,6 +730,33 @@ func (c *checker) inferExprType(ex Expr, env map[string]string) string {
 			}
 		}
 		return srcT
+	case *BinaryExpr:
+		if e.Op == TokPlus {
+			lt := c.inferExprType(e.Left, env)
+			rt := c.inferExprType(e.Right, env)
+			if lt == "string" || rt == "string" {
+				return "string"
+			}
+			if lt != "" {
+				return lt
+			}
+			return rt
+		}
+		if e.Op == TokEqEq || e.Op == TokNotEq || e.Op == TokLT || e.Op == TokLE || e.Op == TokGT || e.Op == TokGE || e.Op == TokAnd || e.Op == TokOr {
+			return "bool"
+		}
+	case *FieldExpr:
+		if e.X != nil {
+			recv := strings.TrimPrefix(c.inferExprType(e.X, env), "*")
+			if td, ok := c.types[recv]; ok {
+				want := toGoExported(e.Field)
+				for _, f := range td.Fields {
+					if strings.EqualFold(f.Name, e.Field) || strings.EqualFold(toGoExported(f.Name), want) {
+						return normalizeType(f.Type)
+					}
+				}
+			}
+		}
 	case *CallExpr:
 		if id, ok := e.Fun.(*IdentExpr); ok {
 			// User-defined F
@@ -653,6 +772,31 @@ func (c *checker) inferExprType(ex Expr, env map[string]string) string {
 					return tName
 				case "Count" + tName, "Count" + tName + "Tx":
 					return "int"
+				}
+			}
+		}
+		if fe, ok := e.Fun.(*FieldExpr); ok && fe.X != nil {
+			if pkg, ok := fe.X.(*IdentExpr); ok {
+				full := pkg.Name + "." + fe.Field
+				switch full {
+				case "J.str", "os.Getenv", "os.Getwd", "filepath.Abs", "filepath.Base", "filepath.Dir", "filepath.Ext", "filepath.Join", "filepath.Clean",
+					"fmt.Sprint", "fmt.Sprintf", "strconv.Itoa", "strconv.Quote", "exec.LookPath":
+					return "string"
+				case "J.int", "strconv.Atoi":
+					return "int"
+				case "J.bool", "strings.Contains", "strings.HasPrefix", "strings.HasSuffix", "strings.EqualFold":
+					return "bool"
+				case "J.float", "strconv.ParseFloat":
+					return "float64"
+				case "J.obj":
+					return "map[string]any"
+				case "J.arr":
+					return "[]any"
+				case "strings.Split":
+					return "[]string"
+				}
+				if pkg.Name == "strings" {
+					return "string"
 				}
 			}
 		}
