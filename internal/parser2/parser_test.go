@@ -573,3 +573,45 @@ func TestDensFmtCanonicalAndIdempotent(t *testing.T) {
 		}
 	}
 }
+
+func TestE020UppercaseKeywordAndFSMConversionE018(t *testing.T) {
+	src := `M main
+FSM OrderStatus(CREATED->PAID|CANCELLED, PAID->SHIPPED)
+
+F testFn(x:i)->i {
+	IF x > 0 {
+		R 1
+	}
+	_ = OrderStatus("PAID").CanTransition(OrderStatus("SHIPED"))
+	R 0
+}
+`
+	mod := &Module{}
+	diags := ParseFile("e020.dens", src, mod)
+	diags = append(diags, Check(mod)...)
+	var gotE020, gotE018 int
+	var e020Hint, e018Hint string
+	for _, d := range diags {
+		t.Log("\n" + d.Format())
+		if d.Code == "E020" {
+			gotE020++
+			e020Hint = d.Hint
+		}
+		if d.Code == "E018" {
+			gotE018++
+			e018Hint = d.Hint
+		}
+	}
+	if gotE020 != 1 {
+		t.Fatalf("expected 1 E020 diagnostic, got %d", gotE020)
+	}
+	if !strings.Contains(e020Hint, "use lowercase `if`") {
+		t.Errorf("unexpected E020 hint: %q", e020Hint)
+	}
+	if gotE018 != 1 {
+		t.Fatalf("expected 1 E018 diagnostic, got %d", gotE018)
+	}
+	if e018Hint != "valid states for OrderStatus: CREATED, PAID, CANCELLED, SHIPPED" {
+		t.Errorf("expected deduplicated E018 hint, got: %q", e018Hint)
+	}
+}

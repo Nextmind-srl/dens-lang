@@ -414,7 +414,7 @@ func (c *checker) checkExpr(fn *FuncDecl, ex Expr, env map[string]string, canFai
 		if !canFail {
 			c.err("E002", e.Span,
 				fmt.Sprintf("error propagation `!` used in function %q which does not return an error (`-> %s`)", fn.Name, displayRet(fn.Return)),
-				fmt.Sprintf("change signature to `F %s(...)->?%s` or handle the error explicitly with `v, err := ...`", fn.Name, suggestErrRet(fn.Return)))
+				fmt.Sprintf("change signature to `F %s(...)->?%s` so `!` can propagate errors", fn.Name, suggestErrRet(fn.Return)))
 		}
 		c.checkExpr(fn, e.X, env, canFail, pipeElemType)
 	case *UnaryExpr:
@@ -525,23 +525,27 @@ func (c *checker) checkCallArityAndFSM(e *CallExpr) {
 	}
 	name := id.Name
 
-	// E018: validate literal state names passed to FSM transition helpers (CanTransition<FSM>, Transition<FSM>, Next<FSM>)
+	// E018: validate literal state names passed to FSM type conversions `OrderStatus("SHIPED")` or transition helpers
 	for _, fd := range c.fsms {
 		if len(fd.States) == 0 {
 			continue
 		}
-		if name == "CanTransition"+fd.Name || name == "Transition"+fd.Name || name == "Next"+fd.Name {
+		if name == fd.Name || name == "CanTransition"+fd.Name || name == "Transition"+fd.Name || name == "Next"+fd.Name {
 			valid := map[string]bool{}
+			var uniqStates []string
 			for _, st := range fd.States {
-				valid[st] = true
+				if !valid[st] {
+					valid[st] = true
+					uniqStates = append(uniqStates, st)
+				}
 			}
 			for _, arg := range e.Args {
 				if lit, ok := arg.(*LitExpr); ok && (lit.Kind == TokString || lit.Kind == TokRawString) {
 					sv := strings.Trim(lit.Val, `"`+"`")
 					if !valid[sv] {
 						c.err("E018", lit.Span,
-							fmt.Sprintf("unknown state %q for FSM %q in call to %s()", sv, fd.Name, name),
-							fmt.Sprintf("valid states for %s: %s", fd.Name, strings.Join(fd.States, ", ")))
+							fmt.Sprintf("unknown state %q for FSM %q in %s()", sv, fd.Name, name),
+							fmt.Sprintf("valid states for %s: %s", fd.Name, strings.Join(uniqStates, ", ")))
 					}
 				}
 			}

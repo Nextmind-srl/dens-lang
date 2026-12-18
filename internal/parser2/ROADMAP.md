@@ -92,14 +92,13 @@ Breakdown of the **223 / 223** real functions emitted from AST and validated by 
   - Official RealWorld (Conduit) Bruno suite on `examples/realworld`: **157 / 157 PASS** (13/13 folders).
   - Schemathesis v4.36.1 (`--checks all`) on `examples/order_fulfillment`: **975 / 975 PASS**, 0 failures.
   - Schemathesis v4.36.1 (`--checks all`) on `examples/petstore`: **1,306 / 1,306 PASS**, 0 failures.
-- **Local-LLM diagnostic benchmark (`benchmarks/parser_v2_diag/RESULTS.md`):** controlled 5-task repair benchmark on local `qwen2.5-coder:14b` (`temp=0.0`, max 4 cycles):
-  - `parser-v2` beat `--legacy` on avg cycles (**2.20 vs 2.40**), total tokens (**1,270 vs 1,416, −10.3%**), and time (**145.6s vs 163.4s**), passing `T3` in 1 cycle (−51% tokens) and `T5` (nested `??` + pipeline in call arg) in 1 cycle where `--legacy` failed all 4 cycles (588 tokens).
-  - Also revealed an actionable 14B failure cluster (`T1`): an ambiguous second clause in the `E002` hint nudged the 14B model to write uppercase `IF err != nil`.
+- **Local-LLM diagnostic benchmark (`benchmarks/parser_v2_diag/RESULTS.md`):** controlled 5-task repair benchmark (`temp=0.0`, max 4 cycles) after tightening the `E002` canonical hint, adding `E020` (uppercase `IF`/`FOR`/`SWITCH` guard), and extending `E018` to `FSM(...)` type conversions:
+  - **`qwen2.5-coder:14b`:** `parser-v2` **4/5 PASS** vs `--legacy` **3/5 PASS** — avg cycles **1.60 vs 2.40**, output tokens **901 vs 1,444 (−37.6%)**, LLM time **98.3s vs 180.6s (−45.6%)**. Tightening `E002` resolved `T1` in 1 cycle / 118 tokens; remaining `T4` failure on 14B was a secondary Go `string(code)` `go vet` error after 14B fixed both `E018` and `E019` on cycle 1.
+  - **`qwen2.5-coder:7b`:** `parser-v2` **4/5 PASS** vs `--legacy` **3/5 PASS** — avg cycles **1.60 vs 2.20**, output tokens **954 vs 1,321 (−27.8%)**, LLM time **22.7s vs 46.4s (−51.1%)**. Passed `T4` in 1 cycle / 102 tokens.
 - **DB matrix compilation check:** `examples/db_matrix/postgres`, `mysql`, and `redis` all pass `dens check` and transpile cleanly with `parser-v2` (added `d`, `ts`, `dt`, `uuid`, `json` built-ins to `E017`). Live execution against Docker containers pending Docker Desktop startup.
 - **Remaining before merging `parser-v2` → `main` as `v1.0.0`:**
   1. Re-run live Docker DB matrix (`Postgres 14/16`, `MySQL 9.7`, `Redis 8`) once Docker Desktop is running.
-  2. Tighten `E002` hint + add uppercase `IF`/`FOR` diagnostic from the 14B benchmark finding.
-  3. Add any regression cases from GitHub Issue #1, update `README.md`, cross-compile `v1.0.0` binaries in `dist/`, and merge `parser-v2` → `main`.
+  2. Add any regression cases from GitHub Issue #1, update `README.md`, cross-compile `v1.0.0` binaries in `dist/`, and merge `parser-v2` → `main`.
 
 ---
 

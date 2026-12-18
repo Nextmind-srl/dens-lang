@@ -15,7 +15,7 @@ import time
 import urllib.request
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
-MODEL = os.environ.get("BENCH_MODEL", "qwen2.5-coder:14b")
+MODELS = [m.strip() for m in os.environ.get("BENCH_MODELS", "qwen2.5-coder:14b,qwen2.5-coder:7b").split(",") if m.strip()]
 DENS_BIN = os.environ.get("DENS_BIN", os.path.join(tempfile.gettempdir(), "dens_v1.exe"))
 MAX_ATTEMPTS = 4
 
@@ -94,7 +94,7 @@ F formatTag(prefix:s, code:i)->s {
 
 F checkMove(cur:s)->b {
   _ = formatTag("ORD")
-  R CanTransitionOrderStatus("PAID", "SHIPED")
+  R OrderStatus("PAID").CanTransition(OrderStatus("SHIPED")) == nil
 }
 
 TEST check_move_ok {
@@ -126,9 +126,9 @@ TEST report_ok {
 ]
 
 
-def call_ollama(prompt: str):
+def call_ollama(model: str, prompt: str):
     body = json.dumps({
-        "model": MODEL,
+        "model": model,
         "prompt": prompt,
         "stream": False,
         "options": {"temperature": 0.0, "num_predict": 1024},
@@ -184,7 +184,7 @@ def classify_error(err_text: str, legacy: bool) -> str:
     return "OTHER"
 
 
-def run_one(task: dict, legacy: bool):
+def run_one(model: str, task: dict, legacy: bool):
     src = task["src"]
     mode = "legacy" if legacy else "parser-v2"
     total_tokens = 0
@@ -213,7 +213,7 @@ def run_one(task: dict, legacy: bool):
             f"CURRENT FILE:\n```dens\n{src}\n```\n\n"
             f"COMPILER OUTPUT:\n```\n{err_out[:1800]}\n```\n"
         )
-        new_src, tok, dt = call_ollama(prompt)
+        new_src, tok, dt = call_ollama(model, prompt)
         total_tokens += tok
         total_sec += dt
         src = new_src
@@ -235,22 +235,22 @@ def run_one(task: dict, legacy: bool):
 
 def main():
     out_dir = os.path.dirname(os.path.abspath(__file__))
-    results = []
-    for t in TASKS:
-        for legacy in (True, False):
-            mode = "legacy (rc.8)" if legacy else "parser-v2"
-            print(f"Running {t['id']} [{mode}] on {MODEL}...", flush=True)
-            r = run_one(t, legacy)
-            results.append(r)
-            print(f"  -> passed={r['passed']} cycles={r['cycles']} tokens={r['tokens']} ({r['seconds']}s) clusters={[c['cluster'] for c in r['clusters']]}", flush=True)
+    all_runs = {}
+    for model in MODELS:
+        results = []
+        for t in TASKS:
+            for legacy in (True, False):
+                mode = "legacy (rc.8)" if legacy else "parser-v2"
+                print(f"Running {t['id']} [{mode}] on {model}...", flush=True)
+                r = run_one(model, t, legacy)
+                r["model"] = model
+                results.append(r)
+                print(f"  -> passed={r['passed']} cycles={r['cycles']} tokens={r['tokens']} ({r['seconds']}s) clusters={[c['cluster'] for c in r['clusters']]}", flush=True)
+        all_runs[model] = results
 
     raw_path = os.path.join(out_dir, "raw_results.json")
     with open(raw_path, "w", encoding="utf-8") as f:
-        json.dump({"model": MODEL, "max_attempts": MAX_ATTEMPTS, "results": results}, f, indent=2)
-
-    # Aggregate summary & failure clustering
-    leg = [r for r in results if r["mode"] == "legacy"]
-    v2 = [r for r in results if r["mode"] == "parser-v2"]
+        json.dump({"models": MODELS, "max_attempts": MAX_ATTEMPTS, "runs": all_runs}, f, indent=2)
 
     def agg(rows):
         n_pass = sum(1 for r in rows if r["passed"])
@@ -259,51 +259,56 @@ def main():
         tot_sec = sum(r["seconds"] for r in rows)
         return n_pass, len(rows), avg_cyc, tot_tok, tot_sec
 
-    lp, ln, lc, lt, ls = agg(leg)
-    vp, vn, vc, vt, vs = agg(v2)
-
-    clusters_leg, clusters_v2 = {}, {}
-    for r in leg:
-        for c in r["clusters"]:
-            clusters_leg[c["cluster"]] = clusters_leg.get(c["cluster"], 0) + 1
-    for r in v2:
-        for c in r["clusters"]:
-            clusters_v2[c["cluster"]] = clusters_v2.get(c["cluster"], 0) + 1
-
     md = [
-        f"# Local-LLM Diagnostic Benchmark: `--legacy` (rc.8) vs `parser-v2`",
+        "# Local-LLM Diagnostic Benchmark: `--legacy` (rc.8) vs `parser-v2`",
         "",
-        f"- **Model:** `{MODEL}` (local Ollama, `temperature=0.0`, max {MAX_ATTEMPTS} repair cycles/task)",
+        f"- **Models:** {', '.join(f'`{m}`' for m in MODELS)} (local Ollama, `temperature=0.0`, max {MAX_ATTEMPTS} repair cycles/task)",
         f"- **Tasks:** {len(TASKS)} controlled repair tasks (pre-committed before running)",
         "",
-        "## Summary",
-        "",
-        "| Mode | Pass | Avg Repair Cycles | Total Output Tokens | Total LLM Time |",
-        "|---|---:|---:|---:|---:|",
-        f"| `--legacy` (v0.9.0-rc.8 regex) | **{lp}/{ln}** | {lc:.2f} | {lt} | {ls:.1f}s |",
-        f"| **`parser-v2` (AST + E001–E019)** | **{vp}/{vn}** | **{vc:.2f}** | **{vt}** | **{vs:.1f}s** |",
-        "",
-        "## Per-Task Breakdown",
-        "",
-        "| Task | Legacy Pass | Legacy Cycles / Tokens | `parser-v2` Pass | `parser-v2` Cycles / Tokens |",
-        "|---|---:|---:|---:|---:|",
     ]
-    for t in TASKS:
-        rl = next(r for r in leg if r["task"] == t["id"])
-        rv = next(r for r in v2 if r["task"] == t["id"])
-        md.append(
-            f"| `{t['id']}` | {'PASS' if rl['passed'] else 'FAIL'} | {rl['cycles']} / {rl['tokens']} | "
-            f"{'PASS' if rv['passed'] else 'FAIL'} | {rv['cycles']} / {rv['tokens']} |"
-        )
+
+    for model in MODELS:
+        results = all_runs[model]
+        leg = [r for r in results if r["mode"] == "legacy"]
+        v2 = [r for r in results if r["mode"] == "parser-v2"]
+        lp, ln, lc, lt, ls = agg(leg)
+        vp, vn, vc, vt, vs = agg(v2)
+        clusters_leg, clusters_v2 = {}, {}
+        for r in leg:
+            for c in r["clusters"]:
+                clusters_leg[c["cluster"]] = clusters_leg.get(c["cluster"], 0) + 1
+        for r in v2:
+            for c in r["clusters"]:
+                clusters_v2[c["cluster"]] = clusters_v2.get(c["cluster"], 0) + 1
+
+        md += [
+            f"## Model: `{model}`",
+            "",
+            "| Mode | Pass | Avg Repair Cycles | Total Output Tokens | Total LLM Time |",
+            "|---|---:|---:|---:|---:|",
+            f"| `--legacy` (v0.9.0-rc.8 regex) | **{lp}/{ln}** | {lc:.2f} | {lt} | {ls:.1f}s |",
+            f"| **`parser-v2` (AST + E001–E020)** | **{vp}/{vn}** | **{vc:.2f}** | **{vt}** | **{vs:.1f}s** |",
+            "",
+            "| Task | Legacy Pass | Legacy Cycles / Tokens | `parser-v2` Pass | `parser-v2` Cycles / Tokens |",
+            "|---|---:|---:|---:|---:|",
+        ]
+        for t in TASKS:
+            rl = next(r for r in leg if r["task"] == t["id"])
+            rv = next(r for r in v2 if r["task"] == t["id"])
+            md.append(
+                f"| `{t['id']}` | {'PASS' if rl['passed'] else 'FAIL'} | {rl['cycles']} / {rl['tokens']} | "
+                f"{'PASS' if rv['passed'] else 'FAIL'} | {rv['cycles']} / {rv['tokens']} |"
+            )
+        md += [
+            "",
+            f"- **`--legacy` failure clusters (`{model}`):** " + ", ".join(f"`{k}`: {v}" for k, v in sorted(clusters_leg.items())),
+            f"- **`parser-v2` failure clusters (`{model}`):** " + ", ".join(f"`{k}`: {v}" for k, v in sorted(clusters_v2.items())),
+            "",
+        ]
+
     md += [
-        "",
-        "## Intermediate Failure Clustering",
-        "",
-        "- **`--legacy` (post-transpilation Go errors):** " + ", ".join(f"`{k}`: {v}" for k, v in sorted(clusters_leg.items())),
-        "- **`parser-v2` (pre-transpilation AST diagnostics):** " + ", ".join(f"`{k}`: {v}" for k, v in sorted(clusters_v2.items())),
-        "",
         "## Honest Limits",
-        f"- Small controlled repair benchmark (`n=1` per task at `temp=0.0`, {len(TASKS)} tasks, single 14B local model `{MODEL}`).",
+        f"- Small controlled repair benchmark (`n=1` per task at `temp=0.0`, {len(TASKS)} tasks, local models: {', '.join(MODELS)}).",
         "- Measures compiler-feedback repair efficiency, not from-scratch architectural capability.",
     ]
     res_path = os.path.join(out_dir, "RESULTS.md")

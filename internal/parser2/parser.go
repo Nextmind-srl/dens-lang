@@ -544,6 +544,16 @@ func (p *Parser) parseStmt() Stmt {
 			}
 		case "if", "for", "switch":
 			return p.parseControlBlock(t.Lit)
+		case "IF", "FOR", "SWITCH":
+			lower := strings.ToLower(t.Lit)
+			hint := fmt.Sprintf("use lowercase `%s`", lower)
+			if t.Lit == "IF" {
+				hint = "use lowercase `if` (or Dens one-line guards: `FAIL cond \"msg\"` / `R cond => val`)"
+			}
+			p.err("E020", t.Span,
+				fmt.Sprintf("uppercase keyword %q is not valid Dens syntax", t.Lit),
+				hint)
+			return p.parseControlBlock(lower)
 		case "case":
 			return p.parseCaseStmt(false)
 		case "default":

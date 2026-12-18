@@ -1,241 +1,458 @@
 {
-  "model": "qwen2.5-coder:14b",
+  "models": [
+    "qwen2.5-coder:14b",
+    "qwen2.5-coder:7b"
+  ],
   "max_attempts": 4,
-  "results": [
-    {
-      "task": "T1_FAIL_NON_ERR",
-      "mode": "legacy",
-      "passed": true,
-      "cycles": 1,
-      "tokens": 118,
-      "seconds": 13.39,
-      "clusters": [
-        {
-          "cycle": 1,
-          "cluster": "OTHER",
-          "snippet": "\u274c function process: line 11: FAIL is only valid inside a function returning error (->? or ->?T)"
-        }
-      ]
-    },
-    {
-      "task": "T1_FAIL_NON_ERR",
-      "mode": "parser-v2",
-      "passed": false,
-      "cycles": 4,
-      "tokens": 528,
-      "seconds": 58.57,
-      "clusters": [
-        {
-          "cycle": 1,
-          "cluster": "E001,E002",
-          "snippet": "01_app.dens:10:23: error[E002]: error propagation `!` used in function \"process\" which does not return an error (`-> i`)\n    |\n 10 |   it := loadItem(name)!\n    |                       ^\n   hint: change signature to `F process(...)->?i` or handle the error explicitly with `v, err := ...`\n01_app.dens:11:3: error[E001]: FAIL used in function \"process\" which does not return an error (`-> i`)\n    |\n 1"
-        },
-        {
-          "cycle": 2,
-          "cluster": "GO_FIELD_OR_UNDEF",
-          "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_o1b2xic0:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:11: undefined: IF\n.\\01_app.dens:12: nil (untyped nil) is not a type\n.\\01_app.dens:12: undefined: R\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:11: IF err != nil {\n  01_app.dens:12: R err"
-        },
-        {
-          "cycle": 3,
-          "cluster": "GO_FIELD_OR_UNDEF",
-          "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_ykygmov4:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:11: undefined: IF\n.\\01_app.dens:12: nil (untyped nil) is not a type\n.\\01_app.dens:12: undefined: R\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:11: IF err != nil {\n  01_app.dens:12: R err"
-        },
-        {
-          "cycle": 4,
-          "cluster": "GO_FIELD_OR_UNDEF",
-          "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_z2536crm:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:11: undefined: IF\n.\\01_app.dens:12: nil (untyped nil) is not a type\n.\\01_app.dens:12: undefined: R\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:11: IF err != nil {\n  01_app.dens:12: R err"
-        },
-        {
-          "cycle": 5,
-          "cluster": "GO_FIELD_OR_UNDEF",
-          "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_8f9kk4qm:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:11: undefined: IF\n.\\01_app.dens:12: nil (untyped nil) is not a type\n.\\01_app.dens:12: undefined: R\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:11: IF err != nil {\n  01_app.dens:12: R err"
-        }
-      ]
-    },
-    {
-      "task": "T2_FIELD_TYPO_PIPE",
-      "mode": "legacy",
-      "passed": true,
-      "cycles": 1,
-      "tokens": 110,
-      "seconds": 12.88,
-      "clusters": [
-        {
-          "cycle": 1,
-          "cluster": "GO_FIELD_OR_UNDEF",
-          "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_0shuzmkr:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:7: _it.Complted undefined (type Todo has no field or method Complted)\n.\\01_app.dens:10: _it.Titl undefined (type Todo has no field or method Titl)\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:7: \n  01_app.dens:10: out := doneTitles(xs)\n\n"
-        }
-      ]
-    },
-    {
-      "task": "T2_FIELD_TYPO_PIPE",
-      "mode": "parser-v2",
-      "passed": true,
-      "cycles": 1,
-      "tokens": 110,
-      "seconds": 12.22,
-      "clusters": [
-        {
-          "cycle": 1,
-          "cluster": "E003",
-          "snippet": "01_app.dens:5:13: error[E003]: type \"Todo\" has no field \"complted\" in pipeline expression\n   |\n 5 |   R xs | ?(.complted == true) | @(.titl)\n   |             ^~~~~~~~\n   hint: valid fields on Todo: Id, Title, Completed\n01_app.dens:5:36: error[E003]: type \"Todo\" has no field \"titl\" in pipeline expression\n   |\n 5 |   R xs | ?(.complted == true) | @(.titl)\n   |                                    ^~~~"
-        }
-      ]
-    },
-    {
-      "task": "T3_DIRECT_FIELD_AND_TX",
-      "mode": "legacy",
-      "passed": true,
-      "cycles": 2,
-      "tokens": 201,
-      "seconds": 23.18,
-      "clusters": [
-        {
-          "cycle": 1,
-          "cluster": "GO_FIELD_OR_UNDEF",
-          "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_solb_3qb:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:5: undefined: ghostDB\n.\\01_app.dens:8: o.CustmerEmail undefined (type Order has no field or method CustmerEmail)\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:5: TX in ghostDB {\n  01_app.dens:8: R o.CustmerEmail\n\n[Dens Fix Hints]\n- `Custm"
-        },
-        {
-          "cycle": 2,
-          "cluster": "GO_FIELD_OR_UNDEF",
-          "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_9jcpv_dg:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:5: undefined: ghostDB\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:5: TX in ghostDB {"
-        }
-      ]
-    },
-    {
-      "task": "T3_DIRECT_FIELD_AND_TX",
-      "mode": "parser-v2",
-      "passed": true,
-      "cycles": 1,
-      "tokens": 99,
-      "seconds": 11.27,
-      "clusters": [
-        {
-          "cycle": 1,
-          "cluster": "E014,E015",
-          "snippet": "01_app.dens:5:3: error[E014]: TX references unknown database variable \"ghostDB\"\n   |\n 5 |   TX in ghostDB {\n   |   ^~\n   hint: declare `VAR ghostDB:*sql.DB` or pass `ghostDB` as a parameter\n01_app.dens:8:7: error[E015]: type \"Order\" has no field or method \"CustmerEmail\"\n   |\n 8 |   R o.CustmerEmail\n   |       ^~~~~~~~~~~~\n   hint: valid fields on Order: Id, CustomerEmail, TotalCents\n\nFound 2 error"
-        }
-      ]
-    },
-    {
-      "task": "T4_ARITY_AND_FSM_TYPO",
-      "mode": "legacy",
-      "passed": false,
-      "cycles": 4,
-      "tokens": 399,
-      "seconds": 47.55,
-      "clusters": [
-        {
-          "cycle": 1,
-          "cluster": "GO_FIELD_OR_UNDEF",
-          "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_h9owa2uc:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:9: not enough arguments in call to formatTag\n\thave (string)\n\twant (string, int)\n.\\01_app.dens:10: undefined: CanTransitionOrderStatus\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:9: _ = formatTag(\"ORD\")\n  01_app.dens:10: R CanTransitionO"
-        },
-        {
-          "cycle": 2,
-          "cluster": "GO_FIELD_OR_UNDEF",
-          "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_q9x96v_h:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:5: invalid operation: prefix + \"-\" + code (mismatched types string and int)\n.\\01_app.dens:10: undefined: CanTransitionOrderStatus\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:5: R prefix + \"-\" + code\n  01_app.dens:10: R CanTransitionOrde"
-        },
-        {
-          "cycle": 3,
-          "cluster": "GO_FIELD_OR_UNDEF",
-          "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_atosqxww:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:5: undefined: Str\n.\\01_app.dens:10: undefined: CanTransitionOrderStatus\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:5: R prefix + \"-\" + Str(code)\n  01_app.dens:10: R CanTransitionOrderStatus(cur, \"SHIPPED\")"
-        },
-        {
-          "cycle": 4,
-          "cluster": "GO_FIELD_OR_UNDEF",
-          "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_d4j0k5h1:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:5: undefined: Str\n.\\01_app.dens:10: undefined: CanTransitionOrderStatus\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:5: R prefix + \"-\" + Str(code)\n  01_app.dens:10: R CanTransitionOrderStatus(cur, \"SHIPPED\")"
-        },
-        {
-          "cycle": 5,
-          "cluster": "GO_FIELD_OR_UNDEF",
-          "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_gayv5xnm:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:5: undefined: Str\n.\\01_app.dens:10: undefined: CanTransitionOrderStatus\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:5: R prefix + \"-\" + Str(code)\n  01_app.dens:10: R CanTransitionOrderStatus(cur, \"SHIPPED\")"
-        }
-      ]
-    },
-    {
-      "task": "T4_ARITY_AND_FSM_TYPO",
-      "mode": "parser-v2",
-      "passed": false,
-      "cycles": 4,
-      "tokens": 386,
-      "seconds": 46.89,
-      "clusters": [
-        {
-          "cycle": 1,
-          "cluster": "E018,E019",
-          "snippet": "01_app.dens:9:16: error[E019]: wrong number of arguments in call to formatTag(): got 1, want 2\n   |\n 9 |   _ = formatTag(\"ORD\")\n   |                ^\n   hint: signature: F formatTag(prefix:s, code:i)\n01_app.dens:10:38: error[E018]: unknown state \"SHIPED\" for FSM \"OrderStatus\" in call to CanTransitionOrderStatus()\n    |\n 10 |   R CanTransitionOrderStatus(\"PAID\", \"SHIPED\")\n    |                     "
-        },
-        {
-          "cycle": 2,
-          "cluster": "GO_FIELD_OR_UNDEF",
-          "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_csf2c29r:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:5: invalid operation: (prefix + \"-\") + code (mismatched types string and int)\n.\\01_app.dens:10: undefined: CanTransitionOrderStatus\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:5: R prefix + \"-\" + code\n  01_app.dens:10: R CanTransitionOr"
-        },
-        {
-          "cycle": 3,
-          "cluster": "GO_FIELD_OR_UNDEF",
-          "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_pczpu5lt:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:5: code.ToString undefined (type int has no field or method ToString)\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:5: R prefix + \"-\" + code.ToString()\n\n[Dens Fix Hints]\n- `ToString` does not exist on that value. FSM values have `Valid()`"
-        },
-        {
-          "cycle": 4,
-          "cluster": "GO_FIELD_OR_UNDEF",
-          "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_8aar_ecp:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:5: code.ToString undefined (type int has no field or method ToString)\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:5: R prefix + \"-\" + code.ToString()\n\n[Dens Fix Hints]\n- `ToString` does not exist on that value. FSM values have `Valid()`"
-        },
-        {
-          "cycle": 5,
-          "cluster": "GO_FIELD_OR_UNDEF",
-          "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_09bp2_hp:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:5: code.ToString undefined (type int has no field or method ToString)\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:5: R prefix + \"-\" + code.ToString()\n\n[Dens Fix Hints]\n- `ToString` does not exist on that value. FSM values have `Valid()`"
-        }
-      ]
-    },
-    {
-      "task": "T5_NESTED_COALESCE_PIPE_ARG",
-      "mode": "legacy",
-      "passed": false,
-      "cycles": 4,
-      "tokens": 588,
-      "seconds": 66.41,
-      "clusters": [
-        {
-          "cycle": 1,
-          "cluster": "OTHER",
-          "snippet": "\u274c gofmt error on generated Go: 01_app.dens:6: illegal character U+003F '?' (and 10 more errors)\n\n[Dens Source Context]\n  01_app.dens:6: lbl := a ?? b ?? \"default\"\n\n[Dens Fix Hints]\n- Check Dens syntax on the highlighted `.dens` line(s): keep 1 statement per line, use `R ? c=>v | _=>d` for guards, `:=` or `=` for variables, and `==` assertions only inside `TEST`."
-        },
-        {
-          "cycle": 2,
-          "cluster": "OTHER",
-          "snippet": "\u274c gofmt error on generated Go: 01_app.dens:6: illegal character U+003F '?' (and 10 more errors)\n\n[Dens Source Context]\n  01_app.dens:6: lbl := a ?? b ?? \"default\"\n\n[Dens Fix Hints]\n- Check Dens syntax on the highlighted `.dens` line(s): keep 1 statement per line, use `R ? c=>v | _=>d` for guards, `:=` or `=` for variables, and `==` assertions only inside `TEST`."
-        },
-        {
-          "cycle": 3,
-          "cluster": "OTHER",
-          "snippet": "\u274c gofmt error on generated Go: 01_app.dens:6: illegal character U+003F '?' (and 10 more errors)\n\n[Dens Source Context]\n  01_app.dens:6: lbl := a ?? b ?? \"default\"\n\n[Dens Fix Hints]\n- Check Dens syntax on the highlighted `.dens` line(s): keep 1 statement per line, use `R ? c=>v | _=>d` for guards, `:=` or `=` for variables, and `==` assertions only inside `TEST`."
-        },
-        {
-          "cycle": 4,
-          "cluster": "OTHER",
-          "snippet": "\u274c gofmt error on generated Go: 01_app.dens:6: illegal character U+003F '?' (and 10 more errors)\n\n[Dens Source Context]\n  01_app.dens:6: lbl := a ?? b ?? \"default\"\n\n[Dens Fix Hints]\n- Check Dens syntax on the highlighted `.dens` line(s): keep 1 statement per line, use `R ? c=>v | _=>d` for guards, `:=` or `=` for variables, and `==` assertions only inside `TEST`."
-        },
-        {
-          "cycle": 5,
-          "cluster": "OTHER",
-          "snippet": "\u274c gofmt error on generated Go: 01_app.dens:6: illegal character U+003F '?' (and 10 more errors)\n\n[Dens Source Context]\n  01_app.dens:6: lbl := a ?? b ?? \"default\"\n\n[Dens Fix Hints]\n- Check Dens syntax on the highlighted `.dens` line(s): keep 1 statement per line, use `R ? c=>v | _=>d` for guards, `:=` or `=` for variables, and `==` assertions only inside `TEST`."
-        }
-      ]
-    },
-    {
-      "task": "T5_NESTED_COALESCE_PIPE_ARG",
-      "mode": "parser-v2",
-      "passed": true,
-      "cycles": 1,
-      "tokens": 147,
-      "seconds": 16.64,
-      "clusters": [
-        {
-          "cycle": 1,
-          "cluster": "E003",
-          "snippet": "01_app.dens:7:44: error[E003]: type \"Item\" has no field \"activ\" in pipeline expression\n   |\n 7 |   msg := fmt.Sprintf(\"%s:%d\", lbl, xs | ?(.activ == true) | @(.pric) | sum)\n   |                                            ^~~~~\n   hint: valid fields on Item: Id, Price, Active\n01_app.dens:7:64: error[E003]: type \"Item\" has no field \"pric\" in pipeline expression\n   |\n 7 |   msg := fmt.Sprintf(\"%s:%d\""
-        }
-      ]
-    }
-  ]
+  "runs": {
+    "qwen2.5-coder:14b": [
+      {
+        "task": "T1_FAIL_NON_ERR",
+        "mode": "legacy",
+        "passed": true,
+        "cycles": 1,
+        "tokens": 118,
+        "seconds": 34.96,
+        "clusters": [
+          {
+            "cycle": 1,
+            "cluster": "OTHER",
+            "snippet": "\u274c function process: line 11: FAIL is only valid inside a function returning error (->? or ->?T)"
+          }
+        ],
+        "model": "qwen2.5-coder:14b"
+      },
+      {
+        "task": "T1_FAIL_NON_ERR",
+        "mode": "parser-v2",
+        "passed": true,
+        "cycles": 1,
+        "tokens": 118,
+        "seconds": 12.76,
+        "clusters": [
+          {
+            "cycle": 1,
+            "cluster": "E001,E002",
+            "snippet": "01_app.dens:10:23: error[E002]: error propagation `!` used in function \"process\" which does not return an error (`-> i`)\n    |\n 10 |   it := loadItem(name)!\n    |                       ^\n   hint: change signature to `F process(...)->?i` so `!` can propagate errors\n01_app.dens:11:3: error[E001]: FAIL used in function \"process\" which does not return an error (`-> i`)\n    |\n 11 |   FAIL it.Qty <= 0 \""
+          }
+        ],
+        "model": "qwen2.5-coder:14b"
+      },
+      {
+        "task": "T2_FIELD_TYPO_PIPE",
+        "mode": "legacy",
+        "passed": true,
+        "cycles": 1,
+        "tokens": 110,
+        "seconds": 12.27,
+        "clusters": [
+          {
+            "cycle": 1,
+            "cluster": "GO_FIELD_OR_UNDEF",
+            "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_xia2d8w1:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:7: _it.Complted undefined (type Todo has no field or method Complted)\n.\\01_app.dens:10: _it.Titl undefined (type Todo has no field or method Titl)\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:7: \n  01_app.dens:10: out := doneTitles(xs)\n\n"
+          }
+        ],
+        "model": "qwen2.5-coder:14b"
+      },
+      {
+        "task": "T2_FIELD_TYPO_PIPE",
+        "mode": "parser-v2",
+        "passed": true,
+        "cycles": 1,
+        "tokens": 110,
+        "seconds": 11.96,
+        "clusters": [
+          {
+            "cycle": 1,
+            "cluster": "E003",
+            "snippet": "01_app.dens:5:13: error[E003]: type \"Todo\" has no field \"complted\" in pipeline expression\n   |\n 5 |   R xs | ?(.complted == true) | @(.titl)\n   |             ^~~~~~~~\n   hint: valid fields on Todo: Id, Title, Completed\n01_app.dens:5:36: error[E003]: type \"Todo\" has no field \"titl\" in pipeline expression\n   |\n 5 |   R xs | ?(.complted == true) | @(.titl)\n   |                                    ^~~~"
+          }
+        ],
+        "model": "qwen2.5-coder:14b"
+      },
+      {
+        "task": "T3_DIRECT_FIELD_AND_TX",
+        "mode": "legacy",
+        "passed": true,
+        "cycles": 2,
+        "tokens": 201,
+        "seconds": 22.11,
+        "clusters": [
+          {
+            "cycle": 1,
+            "cluster": "GO_FIELD_OR_UNDEF",
+            "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_bbjxinv9:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:5: undefined: ghostDB\n.\\01_app.dens:8: o.CustmerEmail undefined (type Order has no field or method CustmerEmail)\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:5: TX in ghostDB {\n  01_app.dens:8: R o.CustmerEmail\n\n[Dens Fix Hints]\n- `Custm"
+          },
+          {
+            "cycle": 2,
+            "cluster": "GO_FIELD_OR_UNDEF",
+            "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_x4dunz1l:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:5: undefined: ghostDB\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:5: TX in ghostDB {"
+          }
+        ],
+        "model": "qwen2.5-coder:14b"
+      },
+      {
+        "task": "T3_DIRECT_FIELD_AND_TX",
+        "mode": "parser-v2",
+        "passed": true,
+        "cycles": 1,
+        "tokens": 99,
+        "seconds": 10.85,
+        "clusters": [
+          {
+            "cycle": 1,
+            "cluster": "E014,E015",
+            "snippet": "01_app.dens:5:3: error[E014]: TX references unknown database variable \"ghostDB\"\n   |\n 5 |   TX in ghostDB {\n   |   ^~\n   hint: declare `VAR ghostDB:*sql.DB` or pass `ghostDB` as a parameter\n01_app.dens:8:7: error[E015]: type \"Order\" has no field or method \"CustmerEmail\"\n   |\n 8 |   R o.CustmerEmail\n   |       ^~~~~~~~~~~~\n   hint: valid fields on Order: Id, CustomerEmail, TotalCents\n\nFound 2 error"
+          }
+        ],
+        "model": "qwen2.5-coder:14b"
+      },
+      {
+        "task": "T4_ARITY_AND_FSM_TYPO",
+        "mode": "legacy",
+        "passed": false,
+        "cycles": 4,
+        "tokens": 427,
+        "seconds": 45.4,
+        "clusters": [
+          {
+            "cycle": 1,
+            "cluster": "GO_ARITY",
+            "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_3bxhe1jk:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:9: not enough arguments in call to formatTag\n\thave (string)\n\twant (string, int)\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:9: _ = formatTag(\"ORD\")"
+          },
+          {
+            "cycle": 2,
+            "cluster": "OTHER",
+            "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_4e0jo1e3:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:5: invalid operation: prefix + \"-\" + code (mismatched types string and int)\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:5: R prefix + \"-\" + code"
+          },
+          {
+            "cycle": 3,
+            "cluster": "GO_FIELD_OR_UNDEF",
+            "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_bp0gk5s4:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:5: code.ToString undefined (type int has no field or method ToString)\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:5: R prefix + \"-\" + code.ToString()\n\n[Dens Fix Hints]\n- `ToString` does not exist on that value. FSM values have `Valid()`"
+          },
+          {
+            "cycle": 4,
+            "cluster": "GO_FIELD_OR_UNDEF",
+            "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_t0skqye_:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:5: code.ToString undefined (type int has no field or method ToString)\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:5: R prefix + \"-\" + code.ToString()\n\n[Dens Fix Hints]\n- `ToString` does not exist on that value. FSM values have `Valid()`"
+          },
+          {
+            "cycle": 5,
+            "cluster": "GO_FIELD_OR_UNDEF",
+            "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_z1ysgzmm:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:5: code.ToString undefined (type int has no field or method ToString)\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:5: R prefix + \"-\" + code.ToString()\n\n[Dens Fix Hints]\n- `ToString` does not exist on that value. FSM values have `Valid()`"
+          }
+        ],
+        "model": "qwen2.5-coder:14b"
+      },
+      {
+        "task": "T4_ARITY_AND_FSM_TYPO",
+        "mode": "parser-v2",
+        "passed": false,
+        "cycles": 4,
+        "tokens": 427,
+        "seconds": 45.26,
+        "clusters": [
+          {
+            "cycle": 1,
+            "cluster": "E018,E019",
+            "snippet": "01_app.dens:9:16: error[E019]: wrong number of arguments in call to formatTag(): got 1, want 2\n   |\n 9 |   _ = formatTag(\"ORD\")\n   |                ^\n   hint: signature: F formatTag(prefix:s, code:i)\n01_app.dens:10:51: error[E018]: unknown state \"SHIPED\" for FSM \"OrderStatus\" in OrderStatus()\n    |\n 10 |   R OrderStatus(\"PAID\").CanTransition(OrderStatus(\"SHIPED\")) == nil\n    |                     "
+          },
+          {
+            "cycle": 2,
+            "cluster": "OTHER",
+            "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_o8rlqre1:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:5: invalid operation: (prefix + \"-\") + code (mismatched types string and int)\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:5: R prefix + \"-\" + code"
+          },
+          {
+            "cycle": 3,
+            "cluster": "OTHER",
+            "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_e1f1gqs4:\n# dens_gen_main\n# [dens_gen_main]\n.\\01_app.dens:5: conversion from int to string yields a string of one rune, not a string of digits\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:5: R prefix + \"-\" + string(code)"
+          },
+          {
+            "cycle": 4,
+            "cluster": "OTHER",
+            "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_ll1xwn79:\n# dens_gen_main\n# [dens_gen_main]\n.\\01_app.dens:5: conversion from int to string yields a string of one rune, not a string of digits\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:5: R prefix + \"-\" + string(code)"
+          },
+          {
+            "cycle": 5,
+            "cluster": "OTHER",
+            "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_r69cy2n6:\n# dens_gen_main\n# [dens_gen_main]\n.\\01_app.dens:5: conversion from int to string yields a string of one rune, not a string of digits\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:5: R prefix + \"-\" + string(code)"
+          }
+        ],
+        "model": "qwen2.5-coder:14b"
+      },
+      {
+        "task": "T5_NESTED_COALESCE_PIPE_ARG",
+        "mode": "legacy",
+        "passed": false,
+        "cycles": 4,
+        "tokens": 588,
+        "seconds": 65.84,
+        "clusters": [
+          {
+            "cycle": 1,
+            "cluster": "OTHER",
+            "snippet": "\u274c gofmt error on generated Go: 01_app.dens:6: illegal character U+003F '?' (and 10 more errors)\n\n[Dens Source Context]\n  01_app.dens:6: lbl := a ?? b ?? \"default\"\n\n[Dens Fix Hints]\n- Check Dens syntax on the highlighted `.dens` line(s): keep 1 statement per line, use `R ? c=>v | _=>d` for guards, `:=` or `=` for variables, and `==` assertions only inside `TEST`."
+          },
+          {
+            "cycle": 2,
+            "cluster": "OTHER",
+            "snippet": "\u274c gofmt error on generated Go: 01_app.dens:6: illegal character U+003F '?' (and 10 more errors)\n\n[Dens Source Context]\n  01_app.dens:6: lbl := a ?? b ?? \"default\"\n\n[Dens Fix Hints]\n- Check Dens syntax on the highlighted `.dens` line(s): keep 1 statement per line, use `R ? c=>v | _=>d` for guards, `:=` or `=` for variables, and `==` assertions only inside `TEST`."
+          },
+          {
+            "cycle": 3,
+            "cluster": "OTHER",
+            "snippet": "\u274c gofmt error on generated Go: 01_app.dens:6: illegal character U+003F '?' (and 10 more errors)\n\n[Dens Source Context]\n  01_app.dens:6: lbl := a ?? b ?? \"default\"\n\n[Dens Fix Hints]\n- Check Dens syntax on the highlighted `.dens` line(s): keep 1 statement per line, use `R ? c=>v | _=>d` for guards, `:=` or `=` for variables, and `==` assertions only inside `TEST`."
+          },
+          {
+            "cycle": 4,
+            "cluster": "OTHER",
+            "snippet": "\u274c gofmt error on generated Go: 01_app.dens:6: illegal character U+003F '?' (and 10 more errors)\n\n[Dens Source Context]\n  01_app.dens:6: lbl := a ?? b ?? \"default\"\n\n[Dens Fix Hints]\n- Check Dens syntax on the highlighted `.dens` line(s): keep 1 statement per line, use `R ? c=>v | _=>d` for guards, `:=` or `=` for variables, and `==` assertions only inside `TEST`."
+          },
+          {
+            "cycle": 5,
+            "cluster": "OTHER",
+            "snippet": "\u274c gofmt error on generated Go: 01_app.dens:6: illegal character U+003F '?' (and 10 more errors)\n\n[Dens Source Context]\n  01_app.dens:6: lbl := a ?? b ?? \"default\"\n\n[Dens Fix Hints]\n- Check Dens syntax on the highlighted `.dens` line(s): keep 1 statement per line, use `R ? c=>v | _=>d` for guards, `:=` or `=` for variables, and `==` assertions only inside `TEST`."
+          }
+        ],
+        "model": "qwen2.5-coder:14b"
+      },
+      {
+        "task": "T5_NESTED_COALESCE_PIPE_ARG",
+        "mode": "parser-v2",
+        "passed": true,
+        "cycles": 1,
+        "tokens": 147,
+        "seconds": 17.43,
+        "clusters": [
+          {
+            "cycle": 1,
+            "cluster": "E003",
+            "snippet": "01_app.dens:7:44: error[E003]: type \"Item\" has no field \"activ\" in pipeline expression\n   |\n 7 |   msg := fmt.Sprintf(\"%s:%d\", lbl, xs | ?(.activ == true) | @(.pric) | sum)\n   |                                            ^~~~~\n   hint: valid fields on Item: Id, Price, Active\n01_app.dens:7:64: error[E003]: type \"Item\" has no field \"pric\" in pipeline expression\n   |\n 7 |   msg := fmt.Sprintf(\"%s:%d\""
+          }
+        ],
+        "model": "qwen2.5-coder:14b"
+      }
+    ],
+    "qwen2.5-coder:7b": [
+      {
+        "task": "T1_FAIL_NON_ERR",
+        "mode": "legacy",
+        "passed": true,
+        "cycles": 1,
+        "tokens": 118,
+        "seconds": 17.96,
+        "clusters": [
+          {
+            "cycle": 1,
+            "cluster": "OTHER",
+            "snippet": "\u274c function process: line 11: FAIL is only valid inside a function returning error (->? or ->?T)"
+          }
+        ],
+        "model": "qwen2.5-coder:7b"
+      },
+      {
+        "task": "T1_FAIL_NON_ERR",
+        "mode": "parser-v2",
+        "passed": true,
+        "cycles": 1,
+        "tokens": 118,
+        "seconds": 2.89,
+        "clusters": [
+          {
+            "cycle": 1,
+            "cluster": "E001,E002",
+            "snippet": "01_app.dens:10:23: error[E002]: error propagation `!` used in function \"process\" which does not return an error (`-> i`)\n    |\n 10 |   it := loadItem(name)!\n    |                       ^\n   hint: change signature to `F process(...)->?i` so `!` can propagate errors\n01_app.dens:11:3: error[E001]: FAIL used in function \"process\" which does not return an error (`-> i`)\n    |\n 11 |   FAIL it.Qty <= 0 \""
+          }
+        ],
+        "model": "qwen2.5-coder:7b"
+      },
+      {
+        "task": "T2_FIELD_TYPO_PIPE",
+        "mode": "legacy",
+        "passed": true,
+        "cycles": 1,
+        "tokens": 110,
+        "seconds": 2.88,
+        "clusters": [
+          {
+            "cycle": 1,
+            "cluster": "GO_FIELD_OR_UNDEF",
+            "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_yguqepsc:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:7: _it.Complted undefined (type Todo has no field or method Complted)\n.\\01_app.dens:10: _it.Titl undefined (type Todo has no field or method Titl)\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:7: \n  01_app.dens:10: out := doneTitles(xs)\n\n"
+          }
+        ],
+        "model": "qwen2.5-coder:7b"
+      },
+      {
+        "task": "T2_FIELD_TYPO_PIPE",
+        "mode": "parser-v2",
+        "passed": true,
+        "cycles": 1,
+        "tokens": 110,
+        "seconds": 2.82,
+        "clusters": [
+          {
+            "cycle": 1,
+            "cluster": "E003",
+            "snippet": "01_app.dens:5:13: error[E003]: type \"Todo\" has no field \"complted\" in pipeline expression\n   |\n 5 |   R xs | ?(.complted == true) | @(.titl)\n   |             ^~~~~~~~\n   hint: valid fields on Todo: Id, Title, Completed\n01_app.dens:5:36: error[E003]: type \"Todo\" has no field \"titl\" in pipeline expression\n   |\n 5 |   R xs | ?(.complted == true) | @(.titl)\n   |                                    ^~~~"
+          }
+        ],
+        "model": "qwen2.5-coder:7b"
+      },
+      {
+        "task": "T3_DIRECT_FIELD_AND_TX",
+        "mode": "legacy",
+        "passed": false,
+        "cycles": 4,
+        "tokens": 405,
+        "seconds": 9.53,
+        "clusters": [
+          {
+            "cycle": 1,
+            "cluster": "GO_FIELD_OR_UNDEF",
+            "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_33cszu88:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:5: undefined: ghostDB\n.\\01_app.dens:8: o.CustmerEmail undefined (type Order has no field or method CustmerEmail)\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:5: TX in ghostDB {\n  01_app.dens:8: R o.CustmerEmail\n\n[Dens Fix Hints]\n- `Custm"
+          },
+          {
+            "cycle": 2,
+            "cluster": "GO_FIELD_OR_UNDEF",
+            "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_d4nwgaj4:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:5: undefined: ghostDB\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:5: TX in ghostDB {"
+          },
+          {
+            "cycle": 3,
+            "cluster": "GO_FIELD_OR_UNDEF",
+            "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_bscr49h0:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:5: undefined: db\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:5: TX in db {"
+          },
+          {
+            "cycle": 4,
+            "cluster": "GO_FIELD_OR_UNDEF",
+            "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_zx3clbn1:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:5: undefined: db\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:5: TX in db {"
+          },
+          {
+            "cycle": 5,
+            "cluster": "GO_FIELD_OR_UNDEF",
+            "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_9sd41r7c:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:5: undefined: db\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:5: TX in db {"
+          }
+        ],
+        "model": "qwen2.5-coder:7b"
+      },
+      {
+        "task": "T3_DIRECT_FIELD_AND_TX",
+        "mode": "parser-v2",
+        "passed": false,
+        "cycles": 4,
+        "tokens": 477,
+        "seconds": 11.0,
+        "clusters": [
+          {
+            "cycle": 1,
+            "cluster": "E014,E015",
+            "snippet": "01_app.dens:5:3: error[E014]: TX references unknown database variable \"ghostDB\"\n   |\n 5 |   TX in ghostDB {\n   |   ^~\n   hint: declare `VAR ghostDB:*sql.DB` or pass `ghostDB` as a parameter\n01_app.dens:8:7: error[E015]: type \"Order\" has no field or method \"CustmerEmail\"\n   |\n 8 |   R o.CustmerEmail\n   |       ^~~~~~~~~~~~\n   hint: valid fields on Order: Id, CustomerEmail, TotalCents\n\nFound 2 error"
+          },
+          {
+            "cycle": 2,
+            "cluster": "E014",
+            "snippet": "01_app.dens:5:3: error[E014]: TX references unknown database variable \"ghostDB\"\n   |\n 5 |   TX in ghostDB {\n   |   ^~\n   hint: declare `VAR ghostDB:*sql.DB` or pass `ghostDB` as a parameter\n\nFound 1 error(s) before Go transpilation."
+          },
+          {
+            "cycle": 3,
+            "cluster": "GO_FIELD_OR_UNDEF",
+            "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_sl8jm_ot:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:12: undefined: sql\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:12: db := sql.Open(\"sqlite3\", \":memory:\")"
+          },
+          {
+            "cycle": 4,
+            "cluster": "GO_FIELD_OR_UNDEF",
+            "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_hlb_xw6b:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:12: undefined: sql\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:12: db := sql.Open(\"sqlite3\", \":memory:\")"
+          },
+          {
+            "cycle": 5,
+            "cluster": "GO_FIELD_OR_UNDEF",
+            "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_aro2pc17:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:12: undefined: sql\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:12: db := sql.Open(\"sqlite3\", \":memory:\")"
+          }
+        ],
+        "model": "qwen2.5-coder:7b"
+      },
+      {
+        "task": "T4_ARITY_AND_FSM_TYPO",
+        "mode": "legacy",
+        "passed": true,
+        "cycles": 1,
+        "tokens": 100,
+        "seconds": 2.33,
+        "clusters": [
+          {
+            "cycle": 1,
+            "cluster": "GO_ARITY",
+            "snippet": "\u274c go test FAILED for C:\\Users\\marco\\AppData\\Local\\Temp\\dens_diag_bench_53u9wd6h:\n# dens_gen_main [dens_gen_main.test]\n.\\01_app.dens:9: not enough arguments in call to formatTag\n\thave (string)\n\twant (string, int)\nFAIL\tdens_gen_main [build failed]\nFAIL\n\n[Dens Source Context]\n  01_app.dens:9: _ = formatTag(\"ORD\")"
+          }
+        ],
+        "model": "qwen2.5-coder:7b"
+      },
+      {
+        "task": "T4_ARITY_AND_FSM_TYPO",
+        "mode": "parser-v2",
+        "passed": true,
+        "cycles": 1,
+        "tokens": 102,
+        "seconds": 2.64,
+        "clusters": [
+          {
+            "cycle": 1,
+            "cluster": "E018,E019",
+            "snippet": "01_app.dens:9:16: error[E019]: wrong number of arguments in call to formatTag(): got 1, want 2\n   |\n 9 |   _ = formatTag(\"ORD\")\n   |                ^\n   hint: signature: F formatTag(prefix:s, code:i)\n01_app.dens:10:51: error[E018]: unknown state \"SHIPED\" for FSM \"OrderStatus\" in OrderStatus()\n    |\n 10 |   R OrderStatus(\"PAID\").CanTransition(OrderStatus(\"SHIPED\")) == nil\n    |                     "
+          }
+        ],
+        "model": "qwen2.5-coder:7b"
+      },
+      {
+        "task": "T5_NESTED_COALESCE_PIPE_ARG",
+        "mode": "legacy",
+        "passed": false,
+        "cycles": 4,
+        "tokens": 588,
+        "seconds": 13.74,
+        "clusters": [
+          {
+            "cycle": 1,
+            "cluster": "OTHER",
+            "snippet": "\u274c gofmt error on generated Go: 01_app.dens:6: illegal character U+003F '?' (and 10 more errors)\n\n[Dens Source Context]\n  01_app.dens:6: lbl := a ?? b ?? \"default\"\n\n[Dens Fix Hints]\n- Check Dens syntax on the highlighted `.dens` line(s): keep 1 statement per line, use `R ? c=>v | _=>d` for guards, `:=` or `=` for variables, and `==` assertions only inside `TEST`."
+          },
+          {
+            "cycle": 2,
+            "cluster": "OTHER",
+            "snippet": "\u274c gofmt error on generated Go: 01_app.dens:6: illegal character U+003F '?' (and 10 more errors)\n\n[Dens Source Context]\n  01_app.dens:6: lbl := a ?? b ?? \"default\"\n\n[Dens Fix Hints]\n- Check Dens syntax on the highlighted `.dens` line(s): keep 1 statement per line, use `R ? c=>v | _=>d` for guards, `:=` or `=` for variables, and `==` assertions only inside `TEST`."
+          },
+          {
+            "cycle": 3,
+            "cluster": "OTHER",
+            "snippet": "\u274c gofmt error on generated Go: 01_app.dens:6: illegal character U+003F '?' (and 10 more errors)\n\n[Dens Source Context]\n  01_app.dens:6: lbl := a ?? b ?? \"default\"\n\n[Dens Fix Hints]\n- Check Dens syntax on the highlighted `.dens` line(s): keep 1 statement per line, use `R ? c=>v | _=>d` for guards, `:=` or `=` for variables, and `==` assertions only inside `TEST`."
+          },
+          {
+            "cycle": 4,
+            "cluster": "OTHER",
+            "snippet": "\u274c gofmt error on generated Go: 01_app.dens:6: illegal character U+003F '?' (and 10 more errors)\n\n[Dens Source Context]\n  01_app.dens:6: lbl := a ?? b ?? \"default\"\n\n[Dens Fix Hints]\n- Check Dens syntax on the highlighted `.dens` line(s): keep 1 statement per line, use `R ? c=>v | _=>d` for guards, `:=` or `=` for variables, and `==` assertions only inside `TEST`."
+          },
+          {
+            "cycle": 5,
+            "cluster": "OTHER",
+            "snippet": "\u274c gofmt error on generated Go: 01_app.dens:6: illegal character U+003F '?' (and 10 more errors)\n\n[Dens Source Context]\n  01_app.dens:6: lbl := a ?? b ?? \"default\"\n\n[Dens Fix Hints]\n- Check Dens syntax on the highlighted `.dens` line(s): keep 1 statement per line, use `R ? c=>v | _=>d` for guards, `:=` or `=` for variables, and `==` assertions only inside `TEST`."
+          }
+        ],
+        "model": "qwen2.5-coder:7b"
+      },
+      {
+        "task": "T5_NESTED_COALESCE_PIPE_ARG",
+        "mode": "parser-v2",
+        "passed": true,
+        "cycles": 1,
+        "tokens": 147,
+        "seconds": 3.36,
+        "clusters": [
+          {
+            "cycle": 1,
+            "cluster": "E003",
+            "snippet": "01_app.dens:7:44: error[E003]: type \"Item\" has no field \"activ\" in pipeline expression\n   |\n 7 |   msg := fmt.Sprintf(\"%s:%d\", lbl, xs | ?(.activ == true) | @(.pric) | sum)\n   |                                            ^~~~~\n   hint: valid fields on Item: Id, Price, Active\n01_app.dens:7:64: error[E003]: type \"Item\" has no field \"pric\" in pipeline expression\n   |\n 7 |   msg := fmt.Sprintf(\"%s:%d\""
+          }
+        ],
+        "model": "qwen2.5-coder:7b"
+      }
+    ]
+  }
 }

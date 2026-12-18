@@ -70,8 +70,8 @@ label(total) == "small"
 
 ## CLI & Parser v2 (Default on `parser-v2`)
 - `dens fmt <dir>` — normalize `.dens` files into the single canonical form (`HTTP GET/POST/...`, stdlib `I pkg`, 2-space indent; `--check` for CI, `--stdout` to preview). **AI workflow:** run `dens fmt <dir>` → `dens check <dir>` → `dens build <dir>`.
-- `dens check <dir>` — fast AST check before `go build` (Nim-style `file:line:col` errors `E001–E019` + fix hints).
+- `dens check <dir>` — fast AST check before `go build` (Nim-style `file:line:col` errors `E001–E020` + fix hints).
 - `dens build <dir>` / `dens test <dir>` — compile & test using the zero-regex AST emitter by default (`--legacy` falls back to the old regex parser).
 - `dens emit <dir>` — print clean `gofmt` Go without `//line` comments by default.
-- **Static guards:** `E016` blocks unprotected module `VAR` mutations in `HTTP` handlers without `[lock]` (or `HTTP * [lock]` or `sync.Mutex`; `--allow-races` downgrades to warning); `E017` validates `T` field types; `E018` validates `FSM` literal states; `E019` checks `F` and `STORE` call argument counts.
+- **Static guards:** `E016` blocks unprotected module `VAR` mutations in `HTTP` handlers without `[lock]` (or `HTTP * [lock]` or `sync.Mutex`; `--allow-races` downgrades to warning); `E017` validates `T` field types; `E018` validates `FSM` literal states (including `FSM("STATE")` conversions); `E019` checks `F` and `STORE` call argument counts; `E020` catches uppercase `IF`/`FOR`/`SWITCH`.
 - **Concurrency & pipelines:** `par { ... }`, `retry(n) { ... }`, `timeout(ms) { ... }`, `spawn { ... }`; pipeline stages `?`, `@`, `fold`, `first`, `last`, `sum`, `count`, `sort(.f [desc])`, `take(n)`, `rev`, `uniq`, `join(sep)`; typed `??` (string, numeric `0`, slice/ptr `nil`).
