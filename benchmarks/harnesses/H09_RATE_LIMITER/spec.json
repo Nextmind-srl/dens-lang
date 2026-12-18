@@ -1,0 +1,14 @@
+{
+  "code": "H09_RATE_LIMITER",
+  "title": "Sliding-Window Rate Limiter",
+  "category": "Backend / Time Windows / Guards",
+  "description": "Compute remaining quota or rejection (-1) for a sliding time window rate limiter over unsorted request timestamps.",
+  "common_rules": "Given prior request timestamps (epoch seconds, not guaranteed to be sorted), current timestamp `now`, window size `windowSec`, and `maxReq`:\nRules:\n1. If windowSec <= 0 or maxReq <= 0: return error (Dens/Go error, Python ValueError, Java IllegalArgumentException, TS Error).\n2. Count timestamps `ts` strictly inside `(now - windowSec, now]`, i.e. `ts > now - windowSec && ts <= now`. Timestamps <= `now - windowSec` are expired; timestamps > `now` are ignored.\n3. If `inWindow >= maxReq`: reject the request by returning `-1` (no error).\n4. Otherwise allow the request and return remaining quota after accepting it: `maxReq - inWindow - 1`.\nReturn ONLY production code. Do NOT write main() or any tests — an external hidden test suite will verify your code.",
+  "contracts": {
+    "dens": "Module MUST be `M eval`.\nDefine function: `F checkRateLimit(timestamps:[]i64, now:i64, windowSec:i64, maxReq:i)->?i`",
+    "go": "Package MUST be `package eval`.\nExport function: `func CheckRateLimit(timestamps []int64, now int64, windowSec int64, maxReq int) (int, error)`",
+    "python": "Define top-level function: `def check_rate_limit(timestamps: list[int], now: int, window_sec: int, max_req: int) -> int:`\nRaise `ValueError` on invalid window_sec <= 0 or max_req <= 0.",
+    "java": "Define public class `Solution` (no package declaration) with static method:\n`public static int checkRateLimit(long[] timestamps, long now, long windowSec, int maxReq)`\nThrow `IllegalArgumentException` on windowSec <= 0 or maxReq <= 0.",
+    "typescript": "Export function: `export function checkRateLimit(timestamps: number[], now: number, windowSec: number, maxReq: number): number`\nThrow `Error` on windowSec <= 0 or maxReq <= 0."
+  }
+}

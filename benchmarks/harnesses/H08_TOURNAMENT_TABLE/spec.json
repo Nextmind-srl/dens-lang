@@ -1,0 +1,14 @@
+{
+  "code": "H08_TOURNAMENT_TABLE",
+  "title": "Tournament Standings Aggregator (Exercism-style)",
+  "category": "Parsing / Aggregation / Sorting",
+  "description": "Parse semicolon-delimited match records, aggregate team standings (MP, W, D, L, P), and sort deterministically by points descending then name ascending.",
+  "common_rules": "Given a list of match lines (strings), produce formatted standings rows.\nRules:\n1. For each line, trim leading/trailing whitespace. Ignore blank lines.\n2. Valid format is strictly 3 semicolon-separated fields: `TeamA;TeamB;result` where both trimmed team names are non-empty, `TeamA != TeamB`, and `result` is one of `win`, `loss`, `draw`.\n3. Silently ignore any malformed lines (wrong field count, empty team name, same team playing itself, or invalid result).\n4. Scoring:\n   - `win`: TeamA gets +1 W (+3 pts), TeamB gets +1 L (+0 pts)\n   - `loss`: TeamB gets +1 W (+3 pts), TeamA gets +1 L (+0 pts)\n   - `draw`: both teams get +1 D (+1 pt each)\n   - MP = W + D + L for each team.\n5. Sort teams by Points (P) descending, and on ties by Team name ascending (standard lexicographical order).\n6. Format each row as `Team|MP|W|D|L|P` (e.g. `Devastating Donkeys|3|2|1|0|7`). Return an empty list if there are no valid matches.\nReturn ONLY production code. Do NOT write main() or any tests — an external hidden test suite will verify your code.",
+  "contracts": {
+    "dens": "Module MUST be `M eval`.\nDefine function: `F tallyTournament(lines:[]s)->[]s`",
+    "go": "Package MUST be `package eval`.\nExport function: `func TallyTournament(lines []string) []string`",
+    "python": "Define top-level function: `def tally_tournament(lines: list[str]) -> list[str]:`",
+    "java": "Define public class `Solution` (no package declaration) with static method:\n`public static java.util.List<String> tallyTournament(java.util.List<String> lines)`",
+    "typescript": "Export function: `export function tallyTournament(lines: string[]): string[]`"
+  }
+}

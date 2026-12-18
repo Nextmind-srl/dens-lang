@@ -1,0 +1,44 @@
+M eval
+I fmt,time
+
+TEST hiddenBankAccount{
+  resetAccounts()
+  if e := openAccount("", 100); e == nil { t.Fatalf("expected error on empty id") }
+  if e := openAccount("bad", -1); e == nil { t.Fatalf("expected error on negative initial balance") }
+  if e := openAccount("acc1", 1000); e != nil { t.Fatalf("open acc1 err: %v", e) }
+  if e := openAccount("acc1", 0); e == nil { t.Fatalf("expected error on duplicate open") }
+
+  b, err := balance("acc1")
+  if err != nil || b != 1000 { t.Fatalf("balance got %d err=%v want 1000", b, err) }
+
+  b, err = deposit("acc1", 500)
+  if err != nil || b != 1500 { t.Fatalf("deposit got %d err=%v want 1500", b, err) }
+  if _, e := deposit("acc1", 0); e == nil { t.Fatalf("expected error on zero deposit") }
+  if _, e := deposit("missing", 10); e == nil { t.Fatalf("expected error on missing deposit") }
+
+  b, err = withdraw("acc1", 400)
+  if err != nil || b != 1100 { t.Fatalf("withdraw got %d err=%v want 1100", b, err) }
+  if _, e := withdraw("acc1", 1200); e == nil { t.Fatalf("expected error on overdraft") }
+  if _, e := withdraw("acc1", -5); e == nil { t.Fatalf("expected error on negative withdraw") }
+
+  fin, err := closeAccount("acc1")
+  if err != nil || fin != 1100 { t.Fatalf("close got %d err=%v want 1100", fin, err) }
+  if _, e := closeAccount("acc1"); e == nil { t.Fatalf("expected error on double close") }
+  if _, e := balance("acc1"); e == nil { t.Fatalf("expected error on closed balance") }
+  if _, e := deposit("acc1", 10); e == nil { t.Fatalf("expected error on closed deposit") }
+  if _, e := withdraw("acc1", 10); e == nil { t.Fatalf("expected error on closed withdraw") }
+  if e := openAccount("acc1", 0); e == nil { t.Fatalf("expected error reopening closed id") }
+
+  resetAccounts()
+  if e := openAccount("bench", 100); e != nil { t.Fatalf("open bench err: %v", e) }
+  t0 := time.Now()
+  var acc int64
+  for i := 0; i < 20000; i++ {
+    d, _ := deposit("bench", 50)
+    w, _ := withdraw("bench", 50)
+    acc += d + w
+  }
+  ms := float64(time.Since(t0).Microseconds()) / 1000.0
+  if acc <= 0 { t.Fatalf("bench sanity") }
+  fmt.Printf("RUNTIME_MS=%.3f\n", ms)
+}
