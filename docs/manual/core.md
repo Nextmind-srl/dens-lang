@@ -73,5 +73,6 @@ label(total) == "small"
 - `dens check <dir>` — fast AST check before `go build` (Nim-style `file:line:col` errors `E001–E020` + fix hints).
 - `dens build <dir>` / `dens test <dir>` — compile & test using the zero-regex AST emitter by default (`--legacy` falls back to the old regex parser).
 - `dens emit <dir>` — print clean `gofmt` Go without `//line` comments by default.
+- `dens context <dir> <sym> --budget 1200 [--edit-sig]` — quantized Hop-0/Hop-1 context slice with honest LOD-1 contract cards (`fails=[...]`, `store=[...]`, `partial (raw Go)`), strict conservative token budget, and `--edit-sig` caller prioritization.
 - **Static guards:** `E016` blocks unprotected module `VAR` mutations in `HTTP` handlers without `[lock]` (or `HTTP * [lock]` or `sync.Mutex`; `--allow-races` downgrades to warning); `E017` validates `T` field types; `E018` validates `FSM` literal states (including `FSM("STATE")` conversions); `E019` checks `F` and `STORE` call argument counts; `E020` catches uppercase `IF`/`FOR`/`SWITCH`.
 - **Concurrency & pipelines:** `par { ... }`, `retry(n) { ... }`, `timeout(ms) { ... }`, `spawn { ... }`; pipeline stages `?`, `@`, `fold`, `first`, `last`, `sum`, `count`, `sort(.f [desc])`, `take(n)`, `rev`, `uniq`, `join(sep)`; typed `??` (string, numeric `0`, slice/ptr `nil`).

@@ -146,9 +146,10 @@ USE "github.com/redis/go-redis/v9"
 
 ---
 
-## 6. Open Questions for Review (with Claude)
+## 6. Review Decisions (Locked for v1.0 Phase 1)
 
-1. **Staged scope:** Should v1.0 ship only **Hop-1 LOD + `--budget` inside a single module** (zero index file, ~150 lines of Go on top of `parser2`), deferring `.dens_index.json` + cross-package workspace resolution to v1.1?
-2. **Contract card honesty:** How should we flag functions that call unanalyzed Go code (`partial` marker vs omitting `fails=[...]` when raw Go is present) so agents never over-trust a contract card?
-3. **Callers vs Callees:** When editing a function signature, callers matter more than callees. Should `dens context --edit-sig` automatically prioritize Hop-1 **callers** inside `--budget`?
-4. **Benchmarking the win:** How do we measure whether quantized slicing actually reduces total agent tokens and edit regressions vs plain `--sigs` or full-file reading (e.g., on the 10-file ~6k-line port or `s3_server`)?
+1. **Staged scope (Phase 1 first):** Ship **single-module Hop-1 LOD + `--budget` + `--edit-sig`** first with zero `.dens_index.json` index file (~150–250 Go lines on top of `parser2` + `internal/graph`). Defer incremental `.dens_index.json` caching and cross-package workspace resolution to v1.1 (YAGNI while real Dens services are single-module).
+2. **Contract card honesty (`partial (raw Go)`):** Never silently omit `fails=[...]` on a function containing unanalyzed raw Go or external package calls — emit an explicit `partial (raw Go)` marker alongside any extracted `fails=[...]` / `store=[...]` facts so agents never mistake unanalyzed paths for "never fails".
+3. **Callers vs Callees (`--edit-sig`):** `dens context --edit-sig` prioritizes Hop-1 **callers** before callees inside `--budget`, because signature edits break callers first.
+4. **Benchmarking the win:** Measure cold independent maintenance agent runs with vs without quantized slicing on `examples/s3_server` (~1,720 Dens / ~4,046 Go lines), comparing total agent tokens and hidden-test regressions.
+5. **Conservative token counter (fixing Con #4):** Replace naive `char/4` with a conservative BPE-aligned token estimator (punctuation-aware + 10% safety margin) for Hop-0/Hop-1 budget accounting so `--budget` acts as a reliable upper bound on small models instead of undercounting punctuation-dense Dens syntax.

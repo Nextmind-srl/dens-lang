@@ -54,8 +54,8 @@ Comandi:
   dens sdk     <file_or_dir> [--ts <out.ts>] [--openapi <out.json>]
                                             Genera SDK TypeScript + OpenAPI 3.0 per il Frontend (0 token AI)
   dens graph   <file_or_dir>                Esporta il grafo JSON delle dipendenze (DAG)
-  dens context <file_or_dir> <simbolo> [--sigs]
-                                            Estrae il sottografo chirurgico per LLM (--sigs: solo le firme)
+  dens context <file_or_dir> <simbolo> [--sigs] [--budget <N>] [--edit-sig]
+                                            Estrae il sottografo chirurgico per LLM (--sigs: firme, --budget/--edit-sig: LOD quantizzato)
   dens callers <file_or_dir> <simbolo>      Elenca chi chiama il simbolo (impatto di una modifica)
   dens bench   [benchmarks_dir]             Esegue i benchmark, verifica test e genera REPORT.md
   dens serve   [--mode=dev|prod] [--port=8090] [--apps=examples/webapps] [--app=<mod>]
@@ -289,17 +289,43 @@ func main() {
 		_ = enc.Encode(g)
 	case "context":
 		if len(args) < 2 {
-			fatal("Uso: dens context <file_or_dir> <simbolo> [--sigs]")
+			fatal("Uso: dens context <file_or_dir> <simbolo> [--sigs] [--budget <N>] [--edit-sig]")
 		}
 		sigsOnly := false
-		for _, a := range args[2:] {
-			if a == "--sigs" || a == "-sigs" {
+		budget := 0
+		editSig := false
+		for i := 2; i < len(args); i++ {
+			a := args[i]
+			switch {
+			case a == "--sigs" || a == "-sigs":
 				sigsOnly = true
+			case a == "--edit-sig" || a == "-edit-sig":
+				editSig = true
+			case a == "--budget" || a == "-budget":
+				if i+1 < len(args) {
+					i++
+					if n, err := strconv.Atoi(args[i]); err == nil {
+						budget = n
+					}
+				}
+			case strings.HasPrefix(a, "--budget=") || strings.HasPrefix(a, "-budget="):
+				val := strings.TrimPrefix(strings.TrimPrefix(a, "--budget="), "-budget=")
+				if n, err := strconv.Atoi(val); err == nil {
+					budget = n
+				}
 			}
 		}
 		g, err := graph.Build(args[0])
 		if err != nil {
 			fatal(err.Error())
+		}
+		if budget > 0 || editSig {
+			res, err := g.ExtractQuantized(args[1], graph.QuantizedOpts{Budget: budget, EditSig: editSig})
+			if err != nil {
+				fatal(err.Error())
+			}
+			fmt.Print(graph.FormatQuantized(res))
+			break
 		}
 		nodes, err := g.ExtractContext(args[1])
 		if err != nil {
