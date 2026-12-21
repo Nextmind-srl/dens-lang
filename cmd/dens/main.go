@@ -293,6 +293,8 @@ func main() {
 		}
 		sigsOnly := false
 		budget := 0
+		budgetSet := false
+		budgetInvalid := false
 		editSig := false
 		for i := 2; i < len(args); i++ {
 			a := args[i]
@@ -302,16 +304,27 @@ func main() {
 			case a == "--edit-sig" || a == "-edit-sig":
 				editSig = true
 			case a == "--budget" || a == "-budget":
+				budgetSet = true
 				if i+1 < len(args) {
 					i++
 					if n, err := strconv.Atoi(args[i]); err == nil {
 						budget = n
+					} else {
+						budgetInvalid = true
+						fmt.Fprintf(os.Stderr, "warning: --budget value %q is not a valid integer; using default budget (1500 tokens)\n", args[i])
 					}
+				} else {
+					budgetInvalid = true
+					fmt.Fprintf(os.Stderr, "warning: --budget requires an integer value; using default budget (1500 tokens)\n")
 				}
 			case strings.HasPrefix(a, "--budget=") || strings.HasPrefix(a, "-budget="):
 				val := strings.TrimPrefix(strings.TrimPrefix(a, "--budget="), "-budget=")
+				budgetSet = true
 				if n, err := strconv.Atoi(val); err == nil {
 					budget = n
+				} else {
+					budgetInvalid = true
+					fmt.Fprintf(os.Stderr, "warning: --budget value %q is not a valid integer; using default budget (1500 tokens)\n", val)
 				}
 			}
 		}
@@ -319,7 +332,10 @@ func main() {
 		if err != nil {
 			fatal(err.Error())
 		}
-		if budget > 0 || editSig {
+		if budgetSet || editSig {
+			if budgetSet && !budgetInvalid && budget <= 0 {
+				fmt.Fprintf(os.Stderr, "warning: --budget %d is not positive; using default budget (1500 tokens) instead of the unbounded full dump\n", budget)
+			}
 			res, err := g.ExtractQuantized(args[1], graph.QuantizedOpts{Budget: budget, EditSig: editSig})
 			if err != nil {
 				fatal(err.Error())
