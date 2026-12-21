@@ -2,7 +2,10 @@ M main
 I net/http/httptest
 
 TEST api{
-dbFile := os.TempDir() + "/todo_test_" + strconv.Itoa(os.Getpid()) + ".db"
+tmpDir, tmpErr := os.MkdirTemp("", "todo_test_*")
+tmpErr == nil
+defer os.RemoveAll(tmpDir)
+dbFile := tmpDir + "/todo.db"
 err := openDB(dbFile)
 err == nil
 mux := http.NewServeMux()
