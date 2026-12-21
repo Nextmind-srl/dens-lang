@@ -1,0 +1,367 @@
+{
+  "benchmark": "quantized_s3_ab",
+  "repo_commit": "bfcde39",
+  "budget_tokens": 1200,
+  "max_attempts": 2,
+  "models": [
+    "qwen2.5-coder:14b",
+    "qwen2.5-coder:7b"
+  ],
+  "tasks": [
+    "M1_CANNED_ACL",
+    "M2_PRECOND_MAX_SIZE",
+    "M3_PUTKEY_STORAGE_CLASS"
+  ],
+  "full_repo_chars": 72058,
+  "quantized_chars": {
+    "M1_CANNED_ACL": 1597,
+    "M2_PRECOND_MAX_SIZE": 1703,
+    "M3_PUTKEY_STORAGE_CLASS": 4450
+  },
+  "runs": [
+    {
+      "model": "qwen2.5-coder:14b",
+      "arm": "quantized",
+      "task_id": "M1_CANNED_ACL",
+      "symbol": "cannedAcl",
+      "file": "01_model.dens",
+      "context_chars": 1597,
+      "passed": true,
+      "pass_attempt": 1,
+      "attempt1_prompt_tokens": 1003,
+      "total_prompt_tokens": 1003,
+      "total_completion_tokens": 112,
+      "total_tokens": 1115,
+      "total_wall_ms": 114750,
+      "attempts": [
+        {
+          "attempt": 1,
+          "prompt_tokens": 1003,
+          "completion_tokens": 112,
+          "wall_ms": 114750,
+          "test_ms": 6291,
+          "passed": true,
+          "failure_stage": null,
+          "error_summary": null
+        }
+      ]
+    },
+    {
+      "model": "qwen2.5-coder:14b",
+      "arm": "quantized",
+      "task_id": "M2_PRECOND_MAX_SIZE",
+      "symbol": "putPrecondErr",
+      "file": "04_objects.dens",
+      "context_chars": 1703,
+      "passed": true,
+      "pass_attempt": 1,
+      "attempt1_prompt_tokens": 997,
+      "total_prompt_tokens": 997,
+      "total_completion_tokens": 280,
+      "total_tokens": 1277,
+      "total_wall_ms": 233255,
+      "attempts": [
+        {
+          "attempt": 1,
+          "prompt_tokens": 997,
+          "completion_tokens": 280,
+          "wall_ms": 233255,
+          "test_ms": 6420,
+          "passed": true,
+          "failure_stage": null,
+          "error_summary": null
+        }
+      ]
+    },
+    {
+      "model": "qwen2.5-coder:14b",
+      "arm": "quantized",
+      "task_id": "M3_PUTKEY_STORAGE_CLASS",
+      "symbol": "putKey",
+      "file": "04_objects.dens",
+      "context_chars": 4450,
+      "passed": true,
+      "pass_attempt": 1,
+      "attempt1_prompt_tokens": 2057,
+      "total_prompt_tokens": 2057,
+      "total_completion_tokens": 537,
+      "total_tokens": 2594,
+      "total_wall_ms": 301013,
+      "attempts": [
+        {
+          "attempt": 1,
+          "prompt_tokens": 2057,
+          "completion_tokens": 537,
+          "wall_ms": 301013,
+          "test_ms": 5647,
+          "passed": true,
+          "failure_stage": null,
+          "error_summary": null
+        }
+      ]
+    },
+    {
+      "model": "qwen2.5-coder:14b",
+      "arm": "full_repo",
+      "task_id": "M1_CANNED_ACL",
+      "symbol": "cannedAcl",
+      "file": "01_model.dens",
+      "context_chars": 72058,
+      "passed": true,
+      "pass_attempt": 1,
+      "attempt1_prompt_tokens": 22448,
+      "total_prompt_tokens": 22448,
+      "total_completion_tokens": 105,
+      "total_tokens": 22553,
+      "total_wall_ms": 98543,
+      "attempts": [
+        {
+          "attempt": 1,
+          "prompt_tokens": 22448,
+          "completion_tokens": 105,
+          "wall_ms": 98543,
+          "test_ms": 6516,
+          "passed": true,
+          "failure_stage": null,
+          "error_summary": null
+        }
+      ]
+    },
+    {
+      "model": "qwen2.5-coder:14b",
+      "arm": "full_repo",
+      "task_id": "M2_PRECOND_MAX_SIZE",
+      "symbol": "putPrecondErr",
+      "file": "04_objects.dens",
+      "context_chars": 72058,
+      "passed": true,
+      "pass_attempt": 1,
+      "attempt1_prompt_tokens": 22509,
+      "total_prompt_tokens": 22509,
+      "total_completion_tokens": 286,
+      "total_tokens": 22795,
+      "total_wall_ms": 81539,
+      "attempts": [
+        {
+          "attempt": 1,
+          "prompt_tokens": 22509,
+          "completion_tokens": 286,
+          "wall_ms": 81539,
+          "test_ms": 6252,
+          "passed": true,
+          "failure_stage": null,
+          "error_summary": null
+        }
+      ]
+    },
+    {
+      "model": "qwen2.5-coder:14b",
+      "arm": "full_repo",
+      "task_id": "M3_PUTKEY_STORAGE_CLASS",
+      "symbol": "putKey",
+      "file": "04_objects.dens",
+      "context_chars": 72058,
+      "passed": true,
+      "pass_attempt": 1,
+      "attempt1_prompt_tokens": 22549,
+      "total_prompt_tokens": 22549,
+      "total_completion_tokens": 537,
+      "total_tokens": 23086,
+      "total_wall_ms": 157956,
+      "attempts": [
+        {
+          "attempt": 1,
+          "prompt_tokens": 22549,
+          "completion_tokens": 537,
+          "wall_ms": 157956,
+          "test_ms": 5393,
+          "passed": true,
+          "failure_stage": null,
+          "error_summary": null
+        }
+      ]
+    },
+    {
+      "model": "qwen2.5-coder:7b",
+      "arm": "quantized",
+      "task_id": "M1_CANNED_ACL",
+      "symbol": "cannedAcl",
+      "file": "01_model.dens",
+      "context_chars": 1597,
+      "passed": false,
+      "pass_attempt": null,
+      "attempt1_prompt_tokens": 1003,
+      "total_prompt_tokens": 2263,
+      "total_completion_tokens": 210,
+      "total_tokens": 2473,
+      "total_wall_ms": 15827,
+      "attempts": [
+        {
+          "attempt": 1,
+          "prompt_tokens": 1003,
+          "completion_tokens": 105,
+          "wall_ms": 13024,
+          "test_ms": 3420,
+          "passed": false,
+          "failure_stage": "dens_test",
+          "error_summary": "\u274c go test FAILED for .:\n=== RUN   TestS3CoreAndMultipart\n    06_test.dens:102: aclNorm: got   Log-Delivery-Write , want log-delivery-write\n--- FAIL: TestS3CoreAndMultipart (0.11s)\nFAIL\nFAIL\tdens_gen_main\t0.695s\nFAIL\n\n[Dens Source Context]\n  06_test.dens:102: aclBlank == \"private\""
+        },
+        {
+          "attempt": 2,
+          "prompt_tokens": 1260,
+          "completion_tokens": 105,
+          "wall_ms": 2803,
+          "test_ms": 3243,
+          "passed": false,
+          "failure_stage": "dens_test",
+          "error_summary": "\u274c go test FAILED for .:\n=== RUN   TestS3CoreAndMultipart\n    06_test.dens:102: aclNorm: got   Log-Delivery-Write , want log-delivery-write\n--- FAIL: TestS3CoreAndMultipart (0.14s)\nFAIL\nFAIL\tdens_gen_main\t0.757s\nFAIL\n\n[Dens Source Context]\n  06_test.dens:102: aclBlank == \"private\""
+        }
+      ]
+    },
+    {
+      "model": "qwen2.5-coder:7b",
+      "arm": "quantized",
+      "task_id": "M2_PRECOND_MAX_SIZE",
+      "symbol": "putPrecondErr",
+      "file": "04_objects.dens",
+      "context_chars": 1703,
+      "passed": true,
+      "pass_attempt": 1,
+      "attempt1_prompt_tokens": 997,
+      "total_prompt_tokens": 997,
+      "total_completion_tokens": 298,
+      "total_tokens": 1295,
+      "total_wall_ms": 7989,
+      "attempts": [
+        {
+          "attempt": 1,
+          "prompt_tokens": 997,
+          "completion_tokens": 298,
+          "wall_ms": 7989,
+          "test_ms": 4827,
+          "passed": true,
+          "failure_stage": null,
+          "error_summary": null
+        }
+      ]
+    },
+    {
+      "model": "qwen2.5-coder:7b",
+      "arm": "quantized",
+      "task_id": "M3_PUTKEY_STORAGE_CLASS",
+      "symbol": "putKey",
+      "file": "04_objects.dens",
+      "context_chars": 4450,
+      "passed": false,
+      "pass_attempt": null,
+      "attempt1_prompt_tokens": 2057,
+      "total_prompt_tokens": 4969,
+      "total_completion_tokens": 1078,
+      "total_tokens": 6047,
+      "total_wall_ms": 28675,
+      "attempts": [
+        {
+          "attempt": 1,
+          "prompt_tokens": 2057,
+          "completion_tokens": 539,
+          "wall_ms": 14722,
+          "test_ms": 247,
+          "passed": false,
+          "failure_stage": "dens_test",
+          "error_summary": "\t\treturn nil, _err6\n\t}\n\tst := _v5\n\tif md5Hdr := hdrs [ \"content-md5\" ] ; md5Hdr != \"\" && st . Md5B64 != md5Hdr {\n\tremoveBlob(rel)\n\treturn nil, HTTPError{Code: 400, Msg: \"BadDigest|The Content-MD5 you specified did not match what we received.\"}\n\t}\n\tetag := ((\"\\\"\" + st.Md5Hex) + \"\\\"\")\n\tct := hdrs[\"content-type\"]\n\tif (ct == \"\") {\n\t\tct = \"application/octet-stream\"\n\t}\n\trec := ObjMeta{Bucket: bucket, Key: key, Size: st.Size, Etag: etag, ContentType: ct, MetaJson: extractUserMeta(ctx), DiskPath: rel, LastModified: nowISO(), Acl: acl}\n\t_v7, _err8 := commitObject(rec, hdrs, rel)\n\tif _err8 != nil {\n\t\treturn nil, _err8\n\t}\n\tdone := _v7\n\tctx.Out[\"ETag\"] = etag\n\tif sc != \"\" && sc != \"STANDARD\" {\n\tctx.Out[\"x-amz-storage-class\"] = sc\n\t}\n\tversionHeader(ctx, bk, done)\n\treturn \"\", nil\n}"
+        },
+        {
+          "attempt": 2,
+          "prompt_tokens": 2912,
+          "completion_tokens": 539,
+          "wall_ms": 13953,
+          "test_ms": 212,
+          "passed": false,
+          "failure_stage": "dens_test",
+          "error_summary": "\t\treturn nil, _err6\n\t}\n\tst := _v5\n\tif md5Hdr := hdrs [ \"content-md5\" ] ; md5Hdr != \"\" && st . Md5B64 != md5Hdr {\n\tremoveBlob(rel)\n\treturn nil, HTTPError{Code: 400, Msg: \"BadDigest|The Content-MD5 you specified did not match what we received.\"}\n\t}\n\tetag := ((\"\\\"\" + st.Md5Hex) + \"\\\"\")\n\tct := hdrs[\"content-type\"]\n\tif (ct == \"\") {\n\t\tct = \"application/octet-stream\"\n\t}\n\trec := ObjMeta{Bucket: bucket, Key: key, Size: st.Size, Etag: etag, ContentType: ct, MetaJson: extractUserMeta(ctx), DiskPath: rel, LastModified: nowISO(), Acl: acl}\n\t_v7, _err8 := commitObject(rec, hdrs, rel)\n\tif _err8 != nil {\n\t\treturn nil, _err8\n\t}\n\tdone := _v7\n\tctx.Out[\"ETag\"] = etag\n\tif sc != \"\" && sc != \"STANDARD\" {\n\tctx.Out[\"x-amz-storage-class\"] = sc\n\t}\n\tversionHeader(ctx, bk, done)\n\treturn \"\", nil\n}"
+        }
+      ]
+    },
+    {
+      "model": "qwen2.5-coder:7b",
+      "arm": "full_repo",
+      "task_id": "M1_CANNED_ACL",
+      "symbol": "cannedAcl",
+      "file": "01_model.dens",
+      "context_chars": 72058,
+      "passed": true,
+      "pass_attempt": 1,
+      "attempt1_prompt_tokens": 22448,
+      "total_prompt_tokens": 22448,
+      "total_completion_tokens": 117,
+      "total_tokens": 22565,
+      "total_wall_ms": 33529,
+      "attempts": [
+        {
+          "attempt": 1,
+          "prompt_tokens": 22448,
+          "completion_tokens": 117,
+          "wall_ms": 33529,
+          "test_ms": 5852,
+          "passed": true,
+          "failure_stage": null,
+          "error_summary": null
+        }
+      ]
+    },
+    {
+      "model": "qwen2.5-coder:7b",
+      "arm": "full_repo",
+      "task_id": "M2_PRECOND_MAX_SIZE",
+      "symbol": "putPrecondErr",
+      "file": "04_objects.dens",
+      "context_chars": 72058,
+      "passed": true,
+      "pass_attempt": 1,
+      "attempt1_prompt_tokens": 22509,
+      "total_prompt_tokens": 22509,
+      "total_completion_tokens": 270,
+      "total_tokens": 22779,
+      "total_wall_ms": 10730,
+      "attempts": [
+        {
+          "attempt": 1,
+          "prompt_tokens": 22509,
+          "completion_tokens": 270,
+          "wall_ms": 10730,
+          "test_ms": 6024,
+          "passed": true,
+          "failure_stage": null,
+          "error_summary": null
+        }
+      ]
+    },
+    {
+      "model": "qwen2.5-coder:7b",
+      "arm": "full_repo",
+      "task_id": "M3_PUTKEY_STORAGE_CLASS",
+      "symbol": "putKey",
+      "file": "04_objects.dens",
+      "context_chars": 72058,
+      "passed": true,
+      "pass_attempt": 1,
+      "attempt1_prompt_tokens": 22549,
+      "total_prompt_tokens": 22549,
+      "total_completion_tokens": 552,
+      "total_tokens": 23101,
+      "total_wall_ms": 47916,
+      "attempts": [
+        {
+          "attempt": 1,
+          "prompt_tokens": 22549,
+          "completion_tokens": 552,
+          "wall_ms": 47916,
+          "test_ms": 6920,
+          "passed": true,
+          "failure_stage": null,
+          "error_summary": null
+        }
+      ]
+    }
+  ]
+}
