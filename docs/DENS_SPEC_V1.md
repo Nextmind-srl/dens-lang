@@ -116,7 +116,7 @@ Inside pipeline stages `.field` uses the Dens (camelCase) name; outside, Go fiel
 - **`QUERY name(params)->R in db [dialect=sqlite|postgres] "SQL"`** — typed query. `:param` binds by name (repeatable; ignored inside SQL string literals) as `?` (SQLite/MySQL default) or `$1, $2, ...` (`dialect=postgres`, also inherited from a `STORE ... in db dialect=postgres`). Any Go `database/sql` driver can be imported with `USE _ "<driver>"` (`dens build` runs `go mod tidy` automatically).
   `->[]T` all rows, `->T` first row (`sql.ErrNoRows` if none), `->i|s|f|b|i64` one value. Columns fill `T`'s fields in order.
 - **`HTTP`** — route on Go 1.22 `ServeMux`; `:x` path params become `{x}`. Generates `RegisterRoutes(mux)`. Options:
-  `[auth=*|roles]` (`*` = any valid token, any role; roles → 403 when not matched; missing/invalid token → 401), `[status=N]` (`204` = no body), `[lock]` (one shared RW lock: GET read, others write), `[audit=ACTION]`, `[as mime]` (string/`[]byte`/`io.Reader` written as is), `[stream]` (request body left unread in `ctx.BodyReader`).
+  `[auth=*|roles]` (`*` = any valid token, any role; roles → 403 when not matched; missing/invalid token → 401), `[status=N]` (`204` = no body), `[lock]` (one shared RW lock: GET read, others write), `[audit=ACTION]`, `[as mime]` (string/`[]byte`/`io.Reader` written as is), `[stream]` (request body left unread in `ctx.BodyReader`), `[sse]` (Server-Sent Events: `ctx.SSE` is a non-nil `*SSE` with `Send(event, data)`/`Comment(text)` — each call flushes immediately — and `Started() bool`/`Done() <-chan struct{}`; the handler's own return value is ignored once `Started()` is true, since the status is already committed; on any other route `ctx.SSE` is `nil` and its methods are safe no-ops that return an error).
   Methods: `GET POST PUT PATCH DELETE OPTIONS HEAD`; a last path segment `/:key...` matches the rest of the path (`ctx.Params["key"]`).
   `HTTP * [opts]` applies options to every route of the module (additive).
   Handlers: `()`, `(ctx:ReqCtx)`, `(body:T)`, `(ctx:ReqCtx, body:T)` returning `R` or `?R`; the result is JSON (or text with `as`).
@@ -164,9 +164,9 @@ Inside pipeline stages `.field` uses the Dens (camelCase) name; outside, Go fiel
 
 - `J`: `obj(k, v, ...)`, `arr(...)`, `encode(v)`, `path(raw, "a.0.b")`, `str(raw, p [, default])` (default when the key is absent), `strs(raw, p [, default])` (never nil),
   `int`, `float`, `bool`, `has` (non-null), `present` (key exists, even null), `sub(raw, p)` (sub-document as JSON text). Parsed documents are cached.
-- `AUTH`: `setSecret`, `setSchemes`, `sign(uid string, role, tenant, secret)`, `verify(token, secret) (ReqCtx, error)`.
+- `AUTH`: `setSecret`, `setSchemes`, `sign(uid string, role, tenant, secret)` (never expires — kept for compatibility), `signTTL(uid, role, tenant string, ttlSeconds int, secret string)` (adds an `exp` claim when `ttlSeconds > 0`), `verify(token, secret) (ReqCtx, error)` (rejects with `token expired` once `exp` has passed; tokens without `exp` — i.e. made by `sign` or `signTTL` with `ttlSeconds<=0` — never expire).
   Hooks: `AuthResolver`, `AuthCheck func(ReqCtx) error`, `HTTPErrorBody func(status int, msg string) any`, `AuditHook`.
-- `ReqCtx{UserId, Role, TenantId, Method, Path, RawQuery, Body string; BodyReader io.Reader; Params, Query, Headers, Out map[string]string; QueryAll map[string][]string}` (`Headers["Host"]` is the request host; `Out` holds response headers, `Out[":status"]` overrides the status code); `HTTPErr(status, msg) error`.
+- `ReqCtx{UserId, Role, TenantId, Method, Path, RawQuery, Body string; BodyReader io.Reader; SSE *SSE; Params, Query, Headers, Out map[string]string; QueryAll map[string][]string}` (`Headers["Host"]` is the request host; `Out` holds response headers, `Out[":status"]` overrides the status code; `SSE` is set only on `[sse]` routes); `HTTPErr(status, msg) error`.
 - `NET` (HTTP client), `SH` (processes), `MONEY` (cents).
 
 ## 8. Style rule (v1, "variant B") and the strict linter
@@ -218,3 +218,6 @@ clear error (use a helper `F`); built-in calls (`J.obj`, `fmt.Sprintf`, …) as 
 `ctx.Method/Path/RawQuery`, `HTTP OPTIONS` and `HEAD`, `[stream]` + `ctx.BodyReader`, `/:key...` wildcard, `[as mime]` in brackets and raw `[]byte`/`io.Reader`
 responses, optional default for `J.int/float/bool`, `HTTPErrorBodyCtx(ctx,status,msg)` hook, `ctx.Form`/`ctx.FormAll` (urlencoded + multipart text fields), `X.*` XML helpers, `STORE dialect=mysql`, NULL-tolerant `QUERY` scanning, Postgres `?`→`$n` in `List/Count/Page` WHERE, `STORE` quotes reserved SQL column names, explicit `I` imports win over auto-imports and are usable in `TEST`,
 `dens build .`.
+0.9.9 (additive, found porting a real Quarkus app to Dens; no existing syntax changed): `[sse]` route modifier for native Server-Sent Events
+(`ctx.SSE.Send`/`Comment`/`Started`/`Done`, nil-safe on every other route); `AUTH.signTTL(uid,role,tenant,ttlSeconds,secret)` and an `exp` check in
+`AUTH.verify` so access tokens can actually expire (plain `AUTH.sign` keeps never expiring, so no existing program's behavior changes).

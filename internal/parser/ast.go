@@ -138,6 +138,7 @@ type HTTPDecl struct {
 	Status      int      `json:"status,omitempty"` // [status=201]: success status code (204 = no body)
 	Lock        bool     `json:"lock,omitempty"`   // [lock]: serialize access to module VARs (GET=read lock, others=write lock)
 	Stream      bool     `json:"stream,omitempty"` // [stream]: leave request body unread in ctx.BodyReader (io.Reader) instead of buffering ctx.Body
+	SSE         bool     `json:"sse,omitempty"`    // [sse]: Server-Sent Events route; ctx.SSE is set, response is streamed instead of JSON-encoded
 	Line        int      `json:"line"`
 	SourceFile  string   `json:"source_file,omitempty"`
 	RawLine     string   `json:"raw_line"`

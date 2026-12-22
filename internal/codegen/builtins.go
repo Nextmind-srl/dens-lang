@@ -95,7 +95,9 @@ func _densFirst[T any](xs []T) T {
 		addImportIfMissing(imports, "fmt")
 		addImportIfMissing(imports, "io")
 		addImportIfMissing(imports, "net/http")
+		addImportIfMissing(imports, "strconv")
 		addImportIfMissing(imports, "strings")
+		addImportIfMissing(imports, "time")
 		body.WriteString(builtinEnterpriseHTTP)
 	}
 
@@ -623,6 +625,105 @@ type ReqCtx struct {
 	Out        map[string]string // response headers: ctx.Out["Allow"] = "GET" (ctx.Out[":status"] overrides status code)
 	Body       string            // raw request body (empty on [stream] routes; use BodyReader instead)
 	BodyReader io.Reader         // streaming request body (unread r.Body on [stream] routes)
+	SSE        *SSE              // live SSE stream handle on [sse] routes; nil otherwise (methods are nil-safe)
+}
+
+// SSE streams Server-Sent Events on a route declared with [sse]. Call Send (or Comment) from the
+// handler; each call writes one event and flushes it immediately. A nil *SSE (any route without
+// [sse]) makes every method a safe no-op that returns an error, so calling ctx.SSE.Send on a plain
+// route never panics.
+type SSE struct {
+	w       http.ResponseWriter
+	f       http.Flusher
+	done    <-chan struct{}
+	started bool
+}
+
+// start sets SSE streaming response headers lazily on the first flushed event or comment so that
+// auth rejections and pre-flush handler errors still use the standard JSON Content-Type.
+func (s *SSE) start() {
+	if s.started {
+		return
+	}
+	s.w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	s.w.Header().Set("Cache-Control", "no-cache")
+	s.w.Header().Set("Connection", "keep-alive")
+	s.w.Header().Set("X-Accel-Buffering", "no")
+	s.started = true
+}
+
+// Started reports whether at least one event (or comment) has been flushed. Once true, the HTTP
+// status is implicitly committed to 200 and can no longer change.
+func (s *SSE) Started() bool {
+	if s == nil {
+		return false
+	}
+	return s.started
+}
+
+// Send writes one SSE event ("event: name\ndata: <json>\n\n") and flushes it immediately.
+// event may be "" to omit the event name (CR/LF are stripped to prevent frame injection). data is JSON-encoded.
+func (s *SSE) Send(event string, data any) error {
+	if s == nil || s.w == nil {
+		return errors.New("SSE: route is missing [sse]")
+	}
+	b, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	s.start()
+	if event != "" {
+		safeEvent := strings.NewReplacer("\r", "", "\n", "").Replace(event)
+		if safeEvent != "" {
+			if _, err := fmt.Fprintf(s.w, "event: %s\n", safeEvent); err != nil {
+				return err
+			}
+		}
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if _, err := fmt.Fprintf(s.w, "data: %s\n", line); err != nil {
+			return err
+		}
+	}
+	if _, err := fmt.Fprint(s.w, "\n"); err != nil {
+		return err
+	}
+	if s.f != nil {
+		s.f.Flush()
+	}
+	return nil
+}
+
+// Comment writes an SSE comment frame (": text\n\n"), splitting multi-line input into ": <line>"
+// lines, commonly used as a keep-alive ping that does not surface as an event to EventSource.
+func (s *SSE) Comment(text string) error {
+	if s == nil || s.w == nil {
+		return errors.New("SSE: route is missing [sse]")
+	}
+	s.start()
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if _, err := fmt.Fprintf(s.w, ": %s\n", line); err != nil {
+			return err
+		}
+	}
+	if _, err := fmt.Fprint(s.w, "\n"); err != nil {
+		return err
+	}
+	if s.f != nil {
+		s.f.Flush()
+	}
+	return nil
+}
+
+// Done returns a channel closed when the client disconnects (request context cancelled). A nil
+// *SSE returns a nil channel, which blocks forever in a select -- the same behavior as an unused
+// channel, so it is safe to range over Done() on a route without [sse].
+func (s *SSE) Done() <-chan struct{} {
+	if s == nil {
+		return nil
+	}
+	return s.done
 }
 
 func _setOutHeaders(w http.ResponseWriter, h map[string]string) {
@@ -669,10 +770,20 @@ func (_densAUTH) setSecret(s string) {
 }
 
 func (_densAUTH) sign(userId, role, tenantId, secret string) string {
+	return AUTH.signTTL(userId, role, tenantId, 0, secret)
+}
+
+// signTTL is like sign but adds an "exp" claim when ttlSeconds > 0, checked by verify. A token
+// made with ttlSeconds <= 0 never expires, same as plain sign() (kept for existing callers).
+func (_densAUTH) signTTL(userId, role, tenantId string, ttlSeconds int, secret string) string {
 	if secret == "" {
 		secret = _densAuthSecret
 	}
-	payload, _ := json.Marshal(map[string]string{"u": userId, "r": role, "t": tenantId})
+	claims := map[string]string{"u": userId, "r": role, "t": tenantId}
+	if ttlSeconds > 0 {
+		claims["exp"] = strconv.FormatInt(time.Now().Add(time.Duration(ttlSeconds)*time.Second).Unix(), 10)
+	}
+	payload, _ := json.Marshal(claims)
 	p64 := base64.RawURLEncoding.EncodeToString(payload)
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(p64))
@@ -701,6 +812,15 @@ func (_densAUTH) verify(token, secret string) (ReqCtx, error) {
 	var claims map[string]string
 	if err := json.Unmarshal(raw, &claims); err != nil {
 		return ReqCtx{}, HTTPErr(401, "corrupt token claims")
+	}
+	if expStr, ok := claims["exp"]; ok && expStr != "" {
+		expUnix, perr := strconv.ParseInt(expStr, 10, 64)
+		if perr != nil {
+			return ReqCtx{}, HTTPErr(401, "invalid token expiry")
+		}
+		if time.Now().Unix() >= expUnix {
+			return ReqCtx{}, HTTPErr(401, "token expired")
+		}
 	}
 	return ReqCtx{UserId: claims["u"], Role: claims["r"], TenantId: claims["t"]}, nil
 }

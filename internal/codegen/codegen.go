@@ -557,7 +557,7 @@ func GenerateWithOptions(f *parser.File, opts Options) (*Output, error) {
 			fmt.Fprintf(&body, "// _densHTTPMu serializes routes declared with [lock] (GET/HEAD = shared read lock, others = exclusive).\nvar _densHTTPMu sync.RWMutex\n\n")
 		}
 		// Emit one shared HTTP route dispatcher instead of repeating auth/ctx/response boilerplate per route.
-		fmt.Fprintf(&body, "type _densRoute struct {\n\tmethod      string\n\tcontentType string\n\taudit       string\n\troles       []string\n\tpathParams  []string\n\tstatus      int\n\tisRaw       bool\n\tlock        bool\n\tstream      bool\n\tneedCtx     bool\n}\n\n")
+		fmt.Fprintf(&body, "type _densRoute struct {\n\tmethod      string\n\tcontentType string\n\taudit       string\n\troles       []string\n\tpathParams  []string\n\tstatus      int\n\tisRaw       bool\n\tlock        bool\n\tstream      bool\n\tsse         bool\n\tneedCtx     bool\n}\n\n")
 		fmt.Fprintf(&body, "func _densHandler(rt _densRoute, fn func(ReqCtx, *http.Request) (any, error)) http.HandlerFunc {\n")
 		fmt.Fprintf(&body, "\treturn func(w http.ResponseWriter, r *http.Request) {\n")
 		fmt.Fprintf(&body, "\t\tct := rt.contentType\n\t\tif ct == \"\" {\n\t\t\tct = \"application/json\"\n\t\t}\n\t\tw.Header().Set(\"Content-Type\", ct)\n")
@@ -585,7 +585,9 @@ func GenerateWithOptions(f *parser.File, opts Options) (*Output, error) {
 		}
 		fmt.Fprintf(&body, "\t\t\tfor _hk, _hv := range r.Header {\n\t\t\t\tif len(_hv) > 0 {\n\t\t\t\t\t_ctx.Headers[_hk] = _hv[0]\n\t\t\t\t}\n\t\t\t}\n\t\t\t_ctx.Headers[\"Host\"] = r.Host\n")
 		fmt.Fprintf(&body, "\t\t}\n")
+		fmt.Fprintf(&body, "\t\tif rt.sse {\n\t\t\t_fl, _flOk := w.(http.Flusher)\n\t\t\tif !_flOk {\n\t\t\t\tw.WriteHeader(http.StatusInternalServerError)\n\t\t\t\t_ = json.NewEncoder(w).Encode(HTTPErrorBody(http.StatusInternalServerError, \"streaming unsupported\"))\n\t\t\t\treturn\n\t\t\t}\n\t\t\t_ctx.SSE = &SSE{w: w, f: _fl, done: r.Context().Done()}\n\t\t}\n")
 		fmt.Fprintf(&body, "\t\tres, err := fn(_ctx, r)\n")
+		fmt.Fprintf(&body, "\t\tif rt.sse {\n\t\t\tif _ctx.SSE != nil \u0026\u0026 _ctx.SSE.Started() {\n\t\t\t\treturn\n\t\t\t}\n\t\t}\n")
 		fmt.Fprintf(&body, "\t\tif err != nil {\n")
 		fmt.Fprintf(&body, "\t\t\t_code := _httpErrStatus(err)\n")
 		fmt.Fprintf(&body, "\t\t\tvar _eb any\n")
@@ -619,7 +621,7 @@ func GenerateWithOptions(f *parser.File, opts Options) (*Output, error) {
 				}
 			}
 			goPattern := hr.Method + " " + strings.Join(segs, "/")
-			needCtx := len(hr.AuthRoles) > 0 || hr.AuditAction != ""
+			needCtx := len(hr.AuthRoles) > 0 || hr.AuditAction != "" || hr.SSE
 			if hFn != nil {
 				for _, p := range hFn.Params {
 					if p.Type == "ReqCtx" {
@@ -657,6 +659,9 @@ func GenerateWithOptions(f *parser.File, opts Options) (*Output, error) {
 			}
 			if hr.Stream {
 				fields = append(fields, "stream: true")
+			}
+			if hr.SSE {
+				fields = append(fields, "sse: true")
 			}
 			if needCtx {
 				fields = append(fields, "needCtx: true")

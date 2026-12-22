@@ -1315,3 +1315,75 @@ STORE Row in db as "rows" dialect=mysql
 		t.Fatalf("mysql STORE must not use RETURNING or $n placeholders")
 	}
 }
+
+// SSE: [sse] routes get a non-nil ctx.SSE that streams multiple flushed events (with lazy headers);
+// pre-flush failures fall back cleanly to JSON errors; routes without [sse] get a nil ctx.SSE
+// whose methods are safe no-ops (never panic) and return a clear error.
+func TestSSERouteStreamsEventsAndIsNilSafeElsewhere(t *testing.T) {
+	src := `M sse1
+I net/http/httptest
+HTTP GET /events tick [sse]
+HTTP GET /fail failBefore [sse]
+HTTP GET /plain plain
+F tick(ctx:ReqCtx)->?any{
+ctx.SSE.Comment("keepalive")
+ctx.SSE.Send("tick", map[string]any{"n": 1})
+ctx.SSE.Send("", map[string]any{"n": 2})
+R nil
+}
+F failBefore(ctx:ReqCtx)->?any{
+FAIL true 400 "bad input"
+R nil
+}
+F plain(ctx:ReqCtx)->?any{
+err := ctx.SSE.Send("x", 1)
+R map[string]any{"err": err.Error()}
+}
+TEST sse1{
+mux := http.NewServeMux()
+RegisterRoutes(mux)
+rec := httptest.NewRecorder()
+mux.ServeHTTP(rec, httptest.NewRequest("GET", "/events", nil))
+rec.Code == 200
+rec.Header().Get("Content-Type") == "text/event-stream; charset=utf-8"
+rec.Header().Get("Cache-Control") == "no-cache"
+rec.Body.String() == ": keepalive\n\nevent: tick\ndata: {\"n\":1}\n\ndata: {\"n\":2}\n\n"
+rec.Flushed == true
+rec2 := httptest.NewRecorder()
+mux.ServeHTTP(rec2, httptest.NewRequest("GET", "/plain", nil))
+rec2.Code == 200
+rec2.Body.String() == "{\"err\":\"SSE: route is missing [sse]\"}\n"
+rec3 := httptest.NewRecorder()
+mux.ServeHTTP(rec3, httptest.NewRequest("GET", "/fail", nil))
+rec3.Code == 400
+rec3.Header().Get("Content-Type") == "application/json"
+rec3.Header().Get("Cache-Control") == ""
+}
+`
+	transpileAndGoTest(t, src, "sse1")
+}
+
+// AUTH.signTTL/verify: a token signed with a positive TTL expires after it elapses, while the
+// pre-existing AUTH.sign (TTL=0 via signTTL) keeps never expiring, so no existing program breaks.
+func TestAuthSignTTLExpiresVerifyChecksExp(t *testing.T) {
+	src := `M auth1
+I time
+F init(){
+AUTH.setSecret("s3cr3t")
+}
+TEST auth1{
+tok := AUTH.signTTL("u1", "USER", "", 1, "")
+ctx, err := AUTH.verify(tok, "")
+ctx.UserId == "u1"
+err == nil
+time.Sleep(1200 * time.Millisecond)
+_, err2 := AUTH.verify(tok, "")
+err2 != nil
+forever := AUTH.sign("u3", "USER", "", "")
+ctx3, err3 := AUTH.verify(forever, "")
+ctx3.UserId == "u3"
+err3 == nil
+}
+`
+	transpileAndGoTest(t, src, "auth1")
+}

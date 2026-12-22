@@ -787,6 +787,8 @@ func ApplyHTTPOptions(hd *HTTPDecl, rest string) {
 			hd.Lock = true
 		case "stream":
 			hd.Stream = true
+		case "sse":
+			hd.SSE = true
 		}
 	}
 }

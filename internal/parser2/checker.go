@@ -91,7 +91,7 @@ var builtinFieldTypes = map[string]bool{
 	"d": true, "ts": true, "dt": true, "uuid": true, "json": true,
 	"string": true, "int": true, "int64": true, "int32": true, "uint": true, "uint64": true,
 	"float64": true, "float32": true, "bool": true, "byte": true, "rune": true, "error": true,
-	"ReqCtx": true, "time.Time": true, "time.Duration": true,
+	"ReqCtx": true, "SSE": true, "time.Time": true, "time.Duration": true,
 }
 
 func (c *checker) isValidFieldType(raw string) bool {
